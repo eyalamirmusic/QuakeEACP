@@ -288,6 +288,8 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 			'set in_mouse 0'
 			'set net_enabled 0'
 			'set com_introplayed 1'
+			# the main menu, not the CD key screen q3_ui opens without a q3key
+			'set ui_cdkeychecked 1'
 			'set cl_renderer opengl2'
 			'set r_gateCaptureEvery 1'
 			# gamma and overbright baked into the textures on both, so the
