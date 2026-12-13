@@ -10,14 +10,14 @@ I/O). The template is the dhewm3 port: `git -C ~/Code/dhewm3 show 1b8e61d^:plan.
 with eacp and MakeASound (0), the regression gate (1), the renderer seam under
 renderergl2 at a 100% identical gate (2), the software mixer on MakeASound for both
 executables (3), and `ioquake3-eacp` on the eacp host with a null renderer (4).
-Phase 5a (renderergl2 on an eacp RHI: frame, 2D, menu and console) is done on D3D12,
-and its menu and console also render on Metal (macOS) and Vulkan (Linux).
-Early Phase 7: `ioquake3-eacp` and `ioq3ded` also build and run on Linux (aarch64,
-Vulkan/Wayland) and macOS (Metal `.app`, native or universal), and the macOS/Linux
-hosts have the G10 fallback timer (see Phase 7's as-built note). Both were merged on
-branch `phase5-int`. Phase 5b (the world, LDR, with fogpass and dlights) is done
-on branch `phase5b`, which has `phase5-int` merged in. Next is Phase 5c, models
-(GPU vertex animation, bones, flares).
+Phases 5a (renderergl2 on an eacp RHI: frame, 2D, menu and console) and 5b (the
+world, LDR, with fogpass and dlights) are done on Windows (D3D12). 5a's menu and
+console also render on Metal (macOS) and Vulkan (Linux); 5b has not been run on
+Metal or Vulkan yet. Early Phase 7: the null-renderer `ioquake3-eacp` and `ioq3ded`
+build and run on Linux (aarch64, Vulkan/Wayland) and macOS (Metal `.app`, native or
+universal), and the macOS/Linux hosts have the G10 fallback timer (see Phase 7's
+as-built note). All of it is on `main`. Next are Phase 5c (GPU vertex animation, IQM
+bones, flares, `ForwardDlight`, the mirror/portal check) and 5d (the HDR pipeline).
 
 **Decided going in (from the brief):**
 
@@ -692,11 +692,11 @@ Lift PureDOOM's and dhewm3's shape into `code/eacp/`:
   `GPUView::update`. On Windows that is enough: D3D12's `GPUView::update` was checked
   to keep ticking while the window is minimised, so the Windows host has no fallback
   timer. The macOS display link stops when the window is minimised, ordered out or
-  fully covered (G10), so the macOS host (Phase 7) needs a fallback timer that keeps
-  calling `QEACP_Frame` while the view is not updating.
+  fully covered (G10), so the macOS host needs a fallback timer that keeps
+  calling `QEACP_Frame` while the view is not updating (added in early Phase 7).
 - `update` is capped at the display rate (G16), and so is `timedemo`.
 - The null renderer is `code/eacp/tr_null.c`, a whole `refexport_t` linked
-  statically. The window/GL half (`GLimp_*`, `tr_rhi_window.h`) arrives with Phase 5.
+  statically. The window/GL half (`GLimp_*`, `tr_rhi_window.h`) arrived with 5a.
 - Sound is Phase 3's `snd_makeasound.cpp` (the static library both clients link).
   `null/null_snddma.c` can't be linked beside the real sound system, because it also
   defines `S_RegisterSound` and friends. `snd_openal.c` stays in the build without
@@ -722,12 +722,13 @@ with `EACP_SHADER_SET` so D3D12 does not compile HLSL mid-frame.
 Steps, each gated (hash gate within the eacp build, perceptual gate against the GL
 captures):
 
-- **5a: frame and 2D (done on branch `phase5a`; see "As built" below).**
+- **5a: frame and 2D (done; see "As built (notes from 5a)" below).**
   `RC_SET_COLOR`, `RC_STRETCH_PIC`, `texturecolor` + `generic`
   (no deforms), images and samplers, cinematics (`UploadCinematic`), the console,
   menus and fonts. **Acceptance:** the main menu and console render. Perceptual match
   to GL on menu frames.
-- **5b: world, LDR, no FBOs (done on branch `phase5b`; see "As built" below).**
+- **5b: world, LDR, no FBOs (done on D3D12; see "As built (notes from 5b)" below;
+  fogpass and dlight landed here too).**
   `generic` and `lightall` with lightmap/vertex/vector
   light, BSP VAOs and the VAO cache through `StreamingBuffers`, all `GLS_*` blend and
   depth combinations, cull, polygon offset (decals), the depth-range weapon hack, sky
@@ -735,12 +736,15 @@ captures):
   tcGen/tcMod/deform/rgbGen/alphaGen as EDSL helpers, alpha test via `u_AlphaTest` →
   `discard`. **Acceptance:** `r_hdr 0 r_postProcess 0` frames match GL perceptually
   on the whole demo.
-- **5c: fog, dlights, models.** `fogpass`, `dlight`/`ForwardDlight`, MD3 vertex
-  animation (two position streams: the EDSL has per-vertex slot 0 only, so read the
-  second frame from an `InputBuffer` by `vertexId` or hand-write the `VertexLayout`,
-  G12), MDR/IQM bone animation (no EDSL uniform arrays: bones in a
-  `Uniform<InputBuffer>`, G11; bone indexes as `UByte4Norm` ×255, G12), flares through
-  an occlusion query instead of the depth readback (none on WebGPU, G14).
+- **5c: models, the rest of dlights.** (`fogpass` and `dlight` landed in 5b.) MD3
+  vertex animation on the GPU (5b lerps on the CPU while gathering; two position
+  streams: the EDSL has per-vertex slot 0 only, so read the second frame from an
+  `InputBuffer` by `vertexId` or hand-write the `VertexLayout`, G12), MDR/IQM bone
+  animation (no EDSL uniform arrays: bones in a `Uniform<InputBuffer>`, G11; bone
+  indexes as `UByte4Norm` ×255, G12), `ForwardDlight` (lightall with a dlight), flares
+  through an occlusion query instead of the depth readback (none on WebGPU, G14), and
+  a check of 5b's portals and mirrors (`R_MirrorViewBySurface` views), which the 5b
+  acceptance did not exercise. Also run 5b on Metal and Vulkan.
 - **5d: HDR pipeline.** `renderFbo` RGBA16F, MSAA + resolve, the depth prepass with
   `colorWriteMask::none`, `calclevels4x` auto-exposure, tonemap, gamma and overbright
   in the final blit, screenshots and `video` through `Texture::read`. **Acceptance:**
@@ -783,7 +787,8 @@ captures):
   and lightall marks every draw of a non-world entity, the 2D one
   included, `LIGHTDEF_ENTITY_VERTEX_ANIMATION`. Both are drawn with the generic EDSL
   program; `u_VertexLerp` (0 for anything not animated) is applied on the CPU while
-  gathering. Lit and skinned variants are counted and skipped (5b/5c).
+  gathering. Lit and skinned variants were counted and skipped (lit is drawn since
+  5b; skinned is 5c).
 - **Geometry.** Every buffer has a CPU copy. A draw gathers the vertex range its
   indices reach into one interleaved `qeacpVertex_t` (position, two texcoords,
   colour, normal; GL's defaults for disabled attributes) and streams it with
@@ -847,8 +852,8 @@ captures):
 - SDL exe gate: `default` 800/800 frames identical to a capture made before 5a;
   `showcase` and `vanilla` 800/800 identical to the last Phase 4 captures.
 
-**5a on Metal and Vulkan (branch `phase5-int`, 5a merged with Phase 7's
-bring-up).** The same menu run everywhere: `gate.ps1 menu` on Windows, and on
+**5a on Metal and Vulkan (5a integrated with Phase 7's bring-up).** The same menu
+run everywhere: `gate.ps1 menu` on Windows, and on
 macOS/Linux a shell twin of it (same autoexec and command line; there is no POSIX
 gate script in the tree yet). Compared with `gate.ps1 compare --perceptual` on
 `win` against the 5a captures (`p5a-menu-eacp`, `p5a-menu-gl`):
@@ -871,7 +876,7 @@ gate script in the tree yet). Compared with `gate.ps1 compare --perceptual` on
 - Found and worked around on Linux: G24 (a crash on quit through the display
   link's tick, exit code 2).
 
-**As built (notes from 5b, branch `phase5b`, with `phase5-int` merged in):**
+**As built (notes from 5b, on top of the 5a + Phase 7 integration):**
 
 - **Programs.** `EacpShaders.h` now has `GenericProgram`, `LightAllProgram`,
   `FogPassProgram`, `DlightProgram` and `TextureColorProgram`; the stage arithmetic
@@ -919,8 +924,8 @@ gate script in the tree yet). Compared with `gate.ps1 compare --perceptual` on
   an all-literal vector goes through `constant()`. Ternaries between handle types
   are written as an assignment in an `if`.
 
-**Acceptance (5b, `win-desktop`, NVIDIA RTX 5070 Ti, D3D12, after merging
-`phase5-int`):**
+**Acceptance (5b, `win-desktop`, NVIDIA RTX 5070 Ti, D3D12, with the Phase 7
+host changes in):**
 
 - GL (`ioquake3.exe`) against eacp (`ioquake3-eacp.exe`), both with `r_hdr 0
   r_postProcess 0`, every frame of the demo (`r_gateCaptureEvery 1`,
@@ -972,7 +977,7 @@ gates on `win`. Each commit re-runs the gate.
   licensing allows) on Linux/lavapipe, where eacp's GPU tests already run headless.
 - `ioq3ded` stays SDL-free and eacp-free throughout.
 
-**As built: Linux/macOS bring-up (early Phase 7, branch `phase7-unix`).** The Phase 4
+**As built: Linux/macOS bring-up (early Phase 7).** The Phase 4
 tree, with the null renderer, built against eacp `146b7640` and MakeASound
 `34a0241` (both `develop`, fetched by CPM).
 
@@ -1044,7 +1049,7 @@ tree, with the null renderer, built against eacp `146b7640` and MakeASound
   - Not checked: a real minimise or occlusion. Studio's screen was locked, and
     System Events got no window from the process. Also not checked: anything
     on Linux.
-  - **After the merge with 5a (`phase5-int`)**, the engine's frame runs in
+  - **Since 5a's integration**, the engine's frame runs in
     `View::render`, so the timer watches `render` instead (stamped at its end,
     so a long frame such as the engine's start is not taken for a stall) and
     calls `View::stepWithoutFrame`: input, the quit check and `QEACP_Frame`
@@ -1061,8 +1066,9 @@ tree, with the null renderer, built against eacp `146b7640` and MakeASound
     and `NSRunningApplication.hide` is refused while locked.
 - Shared CMake changes:
   - `cmake/libraries/sdl.cmake`, `renderer_gl1.cmake` and `renderer_gl2.cmake` now
-    skip SDL and the GL renderers unless the SDL client is built. **Phase 5 must
-    move whatever the eacp exe takes from `renderer_gl2.cmake` above that guard.**
+    skip SDL and the GL renderers unless the SDL client is built. 5a keeps the eacp
+    exe's renderer in its own `renderer_gl2_eacp.cmake`, so the guard doesn't touch
+    it.
   - `cmake/compilers/gnu.cmake` keeps ioq3's C-only warning flags
     (`-Wstrict-prototypes`, `-Wimplicit`, `-Werror-implicit-function-declaration`, …)
     on C/ObjC. gcc had warned on every eacp C++ file.
@@ -1150,10 +1156,11 @@ The 75 uniforms become a per-family uniform struct, filled from the existing
 
 ## 5. Risks and expected eacp gaps
 
-Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of eacp
-`origin/develop` @ `4c42f99e`.
+Numbered `G#` so eacp issues can refer to them. G1–G15 are from an audit of eacp
+`origin/develop` @ `4c42f99e`; G16 on were found during the port, and their statuses
+are as of when they were found. G25–G29 are unused.
 
-| # | Gap / risk | Status @ `4c42f99e` | Where it bites | Workaround |
+| # | Gap / risk | Status | Where it bites | Workaround |
 | --- | --- | --- | --- | --- |
 | G1 | **Depth clamp** has no pipeline field | **open** on all backends (D3D12 hard-codes `DepthClipEnable=TRUE`) | sun shadow cascades (`VPF_DEPTHCLAMP`) | Clamp z in the `shadowfill` vertex shader / pancake to the near plane, or add `RenderPipelineDescriptor::depthClamp` (Metal `setDepthClipMode`, D3D12 `DepthClipEnable=FALSE`, Vulkan `depthClampEnable`) |
 | G2 | **Wireframe** (`GLS_POLYMODE_LINE`) | **open** (fill mode hard-coded; WebGPU has no polygon mode) | `r_showtris`, debug only | Cut, or line topology |
@@ -1164,7 +1171,7 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G7 | Fragment-coordinate builtin (dhewm3 gap 27) | **closed** (top-left, pixel centres at .5, all backends) | SSAO, shadowmask (screen-space lookups) | — |
 | G8 | Modifier keys, mouse buttons 4/5, wheel | **partial**: Windows/Linux view callbacks deliver modifier keys, macOS doesn't (dhewm3 gap 9); `MouseButton {Left,Right,Middle,Other}`, so no `MOUSE4/5` (gap 15); wheel is on view callbacks but `GameInput` has no scroll event (gap 31); `backendOwnsKeys/Mouse` are private (gap 30) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Wheel from view callbacks; file the rest |
 | G9 | Text input / IME vs positional keys | **partial**: `KeyEvent::characters` works for `SE_CHAR`; no desktop IME/composition | console typing, `SE_CHAR` | `KeyEvent::characters`, as dhewm3 did |
-| G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13). On Linux/Wayland `GPUView` stays idle while the surface is hidden (no frame callbacks) | gate captures, listen servers, net and sound stall | Windows: none needed, as D3D12's `GPUView::update` keeps ticking while minimised (checked in Phase 4). macOS and Linux: **done**, `code/eacp/FallbackTimer` steps the engine at 60 Hz after 100 ms without a `render` (early Phase 7; since `phase5-int` through `View::stepWithoutFrame`, G21). `caffeinate`/`SetThreadExecutionState` during captures |
+| G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13). On Linux/Wayland `GPUView` stays idle while the surface is hidden (no frame callbacks) | gate captures, listen servers, net and sound stall | Windows: none needed, as D3D12's `GPUView::update` keeps ticking while minimised (checked in Phase 4). macOS and Linux: **done**, `code/eacp/FallbackTimer` steps the engine at 60 Hz after 100 ms without a `render` (early Phase 7; since 5a's integration through `View::stepWithoutFrame`, G21). `caffeinate`/`SetThreadExecutionState` during captures |
 | G11 | **EDSL uniform arrays** | **open** (README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | `Uniform<InputBuffer>` + `read4` ×4 per matrix |
 | G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **open** (per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | `InputBuffer` indexed by `vertexId`, or a hand-written `VertexLayout`; `UByte4Norm` ×255 for indexes |
 | G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **open** | `lightall` (7 bundles) | Share samplers across textures; fixed sampling per family |
@@ -1175,10 +1182,10 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G18 | **No `WM_XBUTTON*` handling on Windows** (found in Phase 4; see G8) | **open** | `MOUSE4`/`MOUSE5` | None |
 | G19 | **`WM_SYSKEYDOWN` goes to `DefWindowProc`** on Windows (found in Phase 4) | **open**, not tested: a lone Alt or F10 may open the window's system menu and take the keys | Alt and F10 binds | Handle `WM_SYSKEYDOWN`/`WM_SYSKEYUP` as key events and swallow them (keeping Alt+F4) |
 | G20 | **`quake3://` protocol handler on macOS** (found in early Phase 7). The SDL client gets the URL through `SDL_DROPFILE` (`sdl_input.c`) and declares `CFBundleURLTypes` in `Info.plist.in`. The eacp app has neither, and it is not checked whether eacp exposes an open-URL (Apple event) callback | **open** | connect-to-server links on macOS. `--uri` on the command line (Windows/Linux) still works through `sys_main.c` | Add `CFBundleURLTypes` with `eacp_append_plist_xml`, and route eacp's open-URL event (if there is one, else file it) to `Sys_ParseProtocolUri` |
-| G21 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **workaround** (`phase5-int`) | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`. The fallback timer calls `View::stepWithoutFrame`, whose draws the backend drops (no frame open: no pass, no present, no readback); uploads still land. Run on Linux. Or eacp could let an app begin a `Frame` on demand |
+| G21 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **workaround** | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`. The fallback timer calls `View::stepWithoutFrame`, whose draws the backend drops (no frame open: no pass, no present, no readback); uploads still land. Run on Linux. Or eacp could let an app begin a `Frame` on demand |
 | G22 | **No device limits query** for the largest texture size (found in 5a) | **open** | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
-| G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** (`phase5-int`) | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
+| G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
 
 | # | Risk | Where it bites | Workaround |
