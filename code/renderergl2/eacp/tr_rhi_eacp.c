@@ -1651,7 +1651,9 @@ static int EacpLightallVariant( int defs )
 	const qboolean fastLight = !( r_normalMapping->integer || r_specularMapping->integer );
 	int variant = lightType;
 
-	if ( defs & LIGHTDEF_ENTITY_VERTEX_ANIMATION )
+	// tr_glsl.c defines USE_MODELMATRIX for both entity bits (5c: the bone
+	// one is a skinned IQM's, which has only that one)
+	if ( defs & ( LIGHTDEF_ENTITY_VERTEX_ANIMATION | LIGHTDEF_ENTITY_BONE_ANIMATION ) )
 		variant |= QEACP_LIGHTALL_MODELMATRIX;
 
 	if ( fastLight )

@@ -394,21 +394,28 @@ function Invoke-Scene([string]$Label, [string]$SceneName, [string]$AssetsDir, [s
 			'set sv_pure 0'
 			'set bot_enable 0'
 			'set r_gateCaptureEvery 1'
+			'set r_drawSunRays 0'
+			'set r_flares 0'
 			'set con_notifytime 0'
 			'set cg_drawFPS 0'
 			'set cg_lagometer 0'
 			"set com_maxfps $(if ($eacp) { 0 } else { 60 })"
 			'set r_swapInterval 0'
-		) + $Sets + $scene
+		) + $Sets
+		# the scene runs once the engine is up (a map started from the
+		# autoexec, mid-initialisation, does not start), as record.cfg does
+		$scene | Set-Content -LiteralPath (Join-Path $h 'demoq3\scene.cfg') -Encoding ascii
 		Set-KeepAwake $true
 		try {
-			$r = Invoke-Engine $h $autoexec ''
+			$r = Invoke-Engine $h $autoexec '+exec scene.cfg'
 		} finally {
 			$log = Join-Path $h 'demoq3\qconsole.log'
 			if (Test-Path -LiteralPath $log) { Copy-Item -LiteralPath $log -Destination (Join-Path $out 'capture.log') }
 		}
 		$hashes = Join-Path $out 'hashes.txt'
-		if (-not (Test-Path -LiteralPath $hashes)) { throw "no hashes.txt was written, see $(Join-Path $out 'capture.log')" }
+		if (-not (Test-Path -LiteralPath $hashes)) {
+			throw "no hashes.txt was written (exit $($r.ExitCode)), see $(Join-Path $out 'capture.log')"
+		}
 		$frames = @(Get-Content -LiteralPath $hashes).Count
 		@(
 			"label=$Label"
@@ -421,7 +428,8 @@ function Invoke-Scene([string]$Label, [string]$SceneName, [string]$AssetsDir, [s
 			"seconds=$([math]::Round($r.Seconds, 1))"
 			"exit=$($r.ExitCode)"
 			'autoexec:'
-		) + ($autoexec | ForEach-Object { "  $_" }) | Set-Content -LiteralPath (Join-Path $out 'meta.txt') -Encoding ascii
+		) + ($autoexec | ForEach-Object { "  $_" }) + @('scene:') + ($scene | ForEach-Object { "  $_" }) |
+			Set-Content -LiteralPath (Join-Path $out 'meta.txt') -Encoding ascii
 		Write-Host ("captured {0} frames of scene {1} with {2} in {3:N1}s -> {4}" -f $frames, $SceneName, (Split-Path $Exe -Leaf), $r.Seconds, $out)
 	} finally {
 		Set-KeepAwake $false
