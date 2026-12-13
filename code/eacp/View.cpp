@@ -72,7 +72,10 @@ void View::render(GPU::Frame& frame)
     Renderer::beginFrame(frame, sampleCount());
 #endif
 
-    if (!quitting)
+    // Not before the host has the window: a first paint can come while the
+    // App is still being built (setContentView), before Host::attach, and
+    // the renderer's GLimp_Init needs the window.
+    if (!quitting && QEACP_Host_Window() != nullptr)
     {
         if (!engineStarted)
             startEngine();
