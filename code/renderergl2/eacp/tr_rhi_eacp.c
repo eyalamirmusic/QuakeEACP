@@ -314,7 +314,8 @@ void RHI_InitCapabilities( void )
 	ri.Cvar_Set( "r_cubeMapping", "0" );
 
 	// 5f-A: SSAO (r_ssao) and the sun mask's depth blur (r_shadowBlur), with
-	// the depthBlur programs they share; projected shadows (r_shadows 4); sun
+	// the depthBlur programs they share; projected shadows (r_shadows 4, which
+	// is the cg_shadows cvar); sun
 	// rays (r_drawSunRays), whose visibility test is GL's occlusion query
 	// (RHI_BeginOcclusionQuery, below); bokeh and greyscale. None is forced
 	// off any more. The occlusion query is reported only where eacp has one
