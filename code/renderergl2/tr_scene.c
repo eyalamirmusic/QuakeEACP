@@ -21,6 +21,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 
 #include "tr_local.h"
+#include "../renderercommon/tr_gate.h"
 
 int			r_firstSceneDrawSurf;
 
@@ -472,6 +473,10 @@ void RE_RenderScene( const refdef_t *fd ) {
 
 	if (!tr.world && !( fd->rdflags & RDF_NOWORLDMODEL ) ) {
 		ri.Error (ERR_DROP, "R_RenderScene: NULL worldmodel");
+	}
+
+	if ( !( fd->rdflags & RDF_NOWORLDMODEL ) ) {
+		R_GateMarkWorldScene();
 	}
 
 	RE_BeginScene(fd);

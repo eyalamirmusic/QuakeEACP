@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "tr_local.h"
 #include "tr_fbo.h"
 #include "tr_dsa.h"
+#include "../renderercommon/tr_gate.h"
 
 backEndData_t	*backEndData;
 backEndState_t	backEnd;
@@ -1482,6 +1483,14 @@ const void	*RB_SwapBuffers( const void *data ) {
 
 	if ( !glState.finishCalled ) {
 		qglFinish();
+	}
+
+	// regression gate: read back the presented image from the default framebuffer
+	if ( r_gateCapture->string[0] ) {
+		if ( glRefConfig.framebufferObject ) {
+			FBO_Bind( NULL );
+		}
+		R_GateEndFrame( RB_ReadPixels );
 	}
 
 	GLimp_LogComment( "***************** RB_SwapBuffers *****************\n\n\n" );

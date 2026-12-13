@@ -20,6 +20,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
 #include "tr_local.h"
+#include "../renderercommon/tr_gate.h"
 
 backEndData_t	*backEndData;
 backEndState_t	backEnd;
@@ -1087,6 +1088,11 @@ const void	*RB_SwapBuffers( const void *data ) {
 
 	if ( !glState.finishCalled ) {
 		qglFinish();
+	}
+
+	// regression gate: read back the finished backbuffer
+	if ( r_gateCapture->string[0] ) {
+		R_GateEndFrame( RB_ReadPixels );
 	}
 
 	GLimp_LogComment( "***************** RB_SwapBuffers *****************\n\n\n" );

@@ -1,0 +1,129 @@
+# Regression gate
+
+The gate answers one question for one build on one box: did this change move a
+pixel? It replays a recorded demo with `timedemo 1`, reads back every frame
+that drew the world, and hashes it. Two captures of the same build must match
+on 100% of frames. A perceptual diff (`--perceptual`) is the tool for comparing
+across backends, because hashes only compare within one build, machine and
+backend (plan.md, Phase 1).
+
+## Data
+
+The gate runs on the **Quake III Arena demo** (`demoq3/pak0.pk3`, 46,853,694
+bytes, SHA-256 `e77abad2…54b08`). It is id Software's data, licensed under the
+Q3A demo EULA for **personal, non-commercial use only**. It is never committed
+and never redistributed. Fetch it into a directory outside the repo:
+
+```powershell
+pwsh regression\fetch_demo_data.ps1               # -> C:\Data\q3demo\demoq3\pak0.pk3
+pwsh regression\fetch_demo_data.ps1 -DataDir D:\q3demo -ForceFallback
+```
+
+The script tries the pak alone from archive.org first. If that fails, it falls
+back to id's Linux demo installer (`linuxq3ademo-1.11-6.x86.gz.sh`, checked by
+size and SHA-256) from the archive.org mirror of ftp.idsoftware.com or from
+the Wayback Machine. It skips the installer's 5468-byte makeself header and
+extracts the pak and `Help/Q3A_EULA.txt` from the gzip tarball behind it. The
+pak is always verified and refused on a mismatch. `fetch_demo_data.sh` is an
+untested POSIX twin.
+
+### How the engine runs on the demo pak
+
+- `+set com_basegame demoq3` with `fs_basepath` pointing at the data dir.
+  There are no `baseq3` paks, so ioq3 starts in standalone mode. The demo-pak
+  checksum check in `files.c` only applies when the 1.32 point-release paks
+  are present as well.
+- **The QVMs inside the demo pak are 1.11-era and unusable** (`User Interface
+  is version 3, expected 6`). Every run therefore gets the build's own
+  `baseq3\vm\*.qvm`, copied into `<fs_homepath>\demoq3\vm\`. A directory in
+  the homepath is searched before the pak.
+- When a local server runs (recording, `map`), `sv_pure 0` is required.
+  Otherwise the pure-pak list makes the client reload `ui.qvm` from the pak and
+  hit the version error. Demo playback does not apply the pure list, so
+  captures don't need it.
+- `fs_steampath`, `fs_gogpath` and `fs_microsoftstorepath` are set to empty, so
+  an installed retail Quake 3 on the box cannot leak into the search path.
+
+## Usage (Windows, interactive desktop session)
+
+Run on `win-desktop`, not `win`. The ssh session on `win` lives in session 0,
+which has no desktop.
+
+```powershell
+pwsh regression\gate.ps1 record                       # once: writes regression\demos\gate.dm_68
+pwsh regression\gate.ps1 capture before               # default profile (renderergl2)
+# ... change, rebuild ...
+pwsh regression\gate.ps1 capture after
+pwsh regression\gate.ps1 compare before after         # exit 1 if any frame moved
+pwsh regression\gate.ps1 compare before after --perceptual
+pwsh regression\gate.ps1 capture van --profile vanilla       # renderergl1
+pwsh regression\gate.ps1 capture show --profile showcase     # gl2 + sun, SSAO, cubemaps, normal/parallax
+pwsh regression\gate.ps1 capture canary --set r_lightmap 1   # extra cvars
+```
+
+Environment overrides: `QEACP_BUILD` (default `C:\Build\QuakeEACP\Release`),
+`QEACP_DEMO_DATA` (`C:\Data\q3demo`), `QEACP_CAPTURES`
+(`C:\Data\QuakeEACP-captures`) and `GATE_TIMEOUT` (300 s per engine run; the
+engine is killed after that).
+
+Each capture goes to `<captures>\<box>\<label>\`:
+
+- `hashes.txt`: `frame,xxh64`
+- `frameNNNNNN.png`: every 30th frame
+- `capture.log`: the engine console
+- `meta.txt`: profile, renderer DLL hash, demo hash, the timedemo line and the
+  pinned state
+
+## What is pinned
+
+- **Every run gets a fresh, throwaway `fs_homepath`** under
+  `<captures>\_work\`, deleted afterwards. It holds only the QVMs, the demo and
+  an `autoexec.cfg` with the pinned state. The autoexec runs before the
+  renderer starts, and it keeps the command line under ioq3's 1 KB limit.
+- **A capture refuses to run** if the homepath would land in `%APPDATA%`,
+  `%USERPROFILE%\AppData\Roaming` (and so `...\Quake3`) or Documents.
+- The pinned state:
+  - `timedemo 1`, which advances one snapshot (50 ms of game time) per frame
+  - `com_maxfps 0`, `r_swapInterval 0`
+  - `r_mode -1`, 640x480, windowed
+  - `s_initsound 0`, `net_enabled 0`, `com_hunkmegs 256`
+  - an explicit `cl_renderer`
+  - `r_drawSunRays 0` and `r_flares 0` (both read back with latency)
+  - `con_notifytime 0`, because console notify lines expire on wall-clock time
+  - `cg_lagometer 0`
+  - `in_mouse 0`
+  - `nextdemo quit`
+- Each run is a cold process start, so auto-exposure history begins the same
+  way every time.
+- The display is held awake with `SetThreadExecutionState` for the run.
+
+Changing the pinned state, the QVMs or the demo changes every hash. Recapture
+both sides of a comparison after any of them change.
+
+## The capture hook
+
+The cvars are `r_gateCapture <dir>` and `r_gateCaptureEvery <n>` (default 30,
+0 = no PNGs), in `code/renderercommon/tr_gate.c`. Both renderers call it from
+`RB_SwapBuffers`, after the final image is in the default framebuffer and
+before the swap.
+
+- It reads the backbuffer through the renderer's `RB_ReadPixels` as packed RGB,
+  before the hardware gamma ramp.
+- It hashes the bytes with **XXH64** (seed 0, a small built-in implementation
+  checked against the reference test vectors) and appends `frame,hash` to
+  `hashes.txt`.
+- It writes uncompressed PNGs with no zlib dependency.
+- Only frames that rendered the 3D world are counted (`RE_RenderScene` without
+  `RDF_NOWORLDMODEL`). Menus, the console and loading screens run on wall-clock
+  time.
+- With the cvar empty, the cost is one flag store per scene and one string test
+  per frame.
+- The cvars are `CVAR_PROTECTED`, so VMs and servers cannot point them
+  anywhere.
+
+## The demo
+
+`demos/gate.dm_68` is our own recording, made with `record.cfg` and protocol
+68. It is about 40 s on q3dm7, which has lava, fog, a portal surface, sky,
+flames and jump pads. Four bots play free-for-all while the recording client
+spectates and follows each bot in turn. Replayed, it is 800 world frames.
