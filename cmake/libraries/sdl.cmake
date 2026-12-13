@@ -1,4 +1,6 @@
-if(NOT BUILD_CLIENT)
+# Only the SDL client (ioquake3) and its GL renderers use SDL: an EACP-only
+# build (QEACP_PLATFORM=EACP) needs no SDL installed at all.
+if(NOT BUILD_CLIENT OR NOT BUILD_SDL_CLIENT)
     return()
 endif()
 
