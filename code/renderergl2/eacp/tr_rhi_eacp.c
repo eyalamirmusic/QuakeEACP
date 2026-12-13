@@ -1053,7 +1053,15 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	int numVertices, k;
 
 	if ( !sp || !eacp.vao || !sp->uniformBuffer )
+	{
+		if ( eacp.logDraws && eacp.logDraws->integer > 0 )
+			ri.Printf( PRINT_ALL, "eacp draw: dropped (program %u %s, vao %p)\n",
+				eacp.program, sp ? sp->name : "none", (void *)eacp.vao );
 		return;
+	}
+
+	if ( eacp.logDraws && eacp.logDraws->integer > 0 )
+		ri.Printf( PRINT_ALL, "eacp draw: %s, shader %s\n", sp->name, tess.shader ? tess.shader->name : "?" );
 
 	Com_Memset( &draw, 0, sizeof( draw ) );
 
