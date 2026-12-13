@@ -1,0 +1,874 @@
+# Porting ioquake3 to eacp
+
+Moving ioquake3 (fork `eyalamirmusic/QuakeEACP`, upstream `ioquake/ioq3`, mapped at
+`52088b9e`) off SDL2 + OpenGL + OpenAL and onto
+[eacp](https://github.com/eyalamirmusic/eacp) (window, app loop, input, threads,
+GPU) and [MakeASound](https://github.com/eyalamirmusic/MakeASound) (audio device
+I/O). The template is the dhewm3 port: `git -C ~/Code/dhewm3 show 1b8e61d^:plan.md`.
+
+**Status: planning. Nothing is built yet.** The first milestone is Phase 0: a
+cross-platform CMake build that pulls in eacp and MakeASound, with Windows/MSVC first
+(the `win` box).
+
+**Decided going in (from the brief):**
+
+- Base on ioq3 and port **renderergl2** to eacp's shader EDSL as the showcase: HDR,
+  tonemapping and auto-exposure, sun shadow cascades, SSAO, cubemap reflections,
+  normal and parallax maps, PBR specular. Q3 shader-script stages and the GLSL
+  `#define` permutations become C++ composition in `ShaderProgram::define()`.
+- **renderergl1 is not ported.** Its look is kept as a regression reference, the
+  "vanilla mode" (§5, Phase 5g).
+- Quake3e's Vulkan renderer is a reference for one idea only: pipelines cached on a
+  key built from per-stage state. It was not fetched, because the idea fits in a
+  paragraph (§4).
+
+---
+
+## 1. Where ioq3 stands
+
+### 1.1 Layout
+
+| Path | What | Port impact |
+| --- | --- | --- |
+| `code/qcommon/` | common: cvars, cmds, files (pk3), net, msg, VM (interp + x86/arm JIT), collision | untouched except `Com_Frame` pacing (§1.3) |
+| `code/server/`, `code/botlib/` | server, bots | untouched |
+| `code/client/` | client, console, keys, cinematics, AVI capture, **sound** (`snd_*`), OpenAL (`snd_openal.c`, `qal.c`), HTTP | sound backend swap |
+| `code/cgame/ game/ q3_ui/ ui/` | game modules: native DLLs or QVMs | untouched |
+| `code/renderercommon/` | `tr_public.h` (ref API), `tr_types.h`, `qgl.h` (338-line proc table), image loaders, fonts | `qgl.h` deleted at the end |
+| `code/renderergl1/` | fixed-function GL1 renderer (364 qgl sites, 68 entry points) | reference only, deleted at the end |
+| `code/renderergl2/` | GLSL renderer: 38.4k lines of C, 30 `.glsl` files (2,356 lines) | **the port** |
+| `code/sdl/` | `sdl_glimp.c` (1225 lines), `sdl_input.c` (1353), `sdl_snd.c` (440), `sdl_gamma.c` (85) | replaced |
+| `code/sys/` | `sys_main.c` (main loop + SDL bits), `sys_win32.c`, `sys_unix.c`, `sys_osx.m`, consoles | mostly kept |
+| `code/null/` | null client/input/snddma for the dedicated server | kept |
+| `code/thirdparty/` | vendored curl, jpeg-9f, ogg, vorbis, opus/opusfile, openal-soft headers, **SDL2-2.32.8 headers**, zlib; `libs/{win32,win64,macos}` hold **prebuilt SDL2** binaries | SDL and OpenAL removed |
+| `code/tools/` | lcc / q3asm (QVM toolchain) | kept |
+| `code/web/` | emscripten shell html/config | later |
+| `cmake/` | the build (§1.2) | edited in Phase 0 |
+| `.github/workflows/build.yml` | upstream CI: Linux, Windows (`windows-2022` runner, VS + Ninja), macOS, web | extended later |
+
+### 1.2 The CMake build as it exists
+
+The top-level `CMakeLists.txt` (107 lines) requires CMake **3.25** and declares
+`project(... LANGUAGES C)`, so there is **no C++**. It sets C99, turns on
+**LTO/IPO globally** (`CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE`), and then includes:
+
+- `cmake/identity.cmake`: names (`ioquake3`, `ioq3ded`, `baseq3`, module names).
+- `compilers/{all,msvc,gnu,clang,appleclang}.cmake`. `msvc.cmake` enables
+  **ASM_MASM** for `code/asm/*.asm` (snapvector, ftola, and `vm_x86_64.asm` on x64)
+  and adds global C-only `/W4` plus warning suppressions. It also adds global
+  definitions (`__inline__=inline`, `_CRT_SECURE_NO_WARNINGS`,
+  `_WINSOCK_DEPRECATED_NO_WARNINGS`).
+- `platforms/{windows,macos,linux,unix,emscripten}.cmake`:
+  - Windows: `sys_win32.c` + `win_resource.rc`, `ws2_32 winmm psapi`, `wininet`
+    for HTTP, a `WIN32` subsystem client, `/MANIFEST:NO`, NSIS packaging.
+  - macOS: **hard-sets** `CMAKE_OSX_ARCHITECTURES arm64;x86_64` and deployment
+    target 11.0 (plain variables, not cache). It builds an `.app` bundle, codesigns
+    when `APPLE_CERTIFICATE_ID` is set, and links `-framework OpenGL`.
+  - Emscripten: forces off the server, GL1, dlopen and native game libraries, and
+    uses `-sUSE_SDL=2`.
+- `libraries/*.cmake`, versions read from `misc/lib-versions.sh`:
+  - `sdl.cmake` uses the prebuilt SDL2 from `code/thirdparty/libs` on Windows and
+    macOS (copying `SDL2.dll` next to the exe) and `find_package(SDL2)` elsewhere.
+  - `openal.cmake` uses the internal openal-soft **headers** only, and is dlopened by
+    default (`USE_OPENAL_DLOPEN`).
+  - jpeg, ogg, vorbis, opus and zlib are compiled in from `thirdparty`.
+  - curl is headers only (dlopened); Windows uses wininet instead.
+- Targets:
+  - `server.cmake` → `ioq3ded`: the null client/input/sound, `DEDICATED`, no SDL.
+  - `renderer_common.cmake` has the common renderer sources. `SDL_RENDERER_SOURCES`
+    = `sdl_glimp.c` + `sdl_gamma.c`, which are compiled **into the renderer**.
+  - `renderer_gl1.cmake` and `renderer_gl2.cmake` build `renderer_opengl1` and
+    `renderer_opengl2`. gl2 stringifies `glsl/*.glsl` into C via
+    `utils/stringify_shader.cmake`.
+  - `client.cmake` → `ioquake3`: the client plus the server, common, botlib and sys
+    code, sound, `sdl_input.c` and `sdl_snd.c`.
+  - `basegame.cmake` / `missionpack.cmake` build cgame/qagame/ui as **native shared
+    libraries** (`BUILD_GAME_LIBRARIES`) and/or **QVMs** (`BUILD_GAME_QVMS`, through
+    `utils/qvm_tools.cmake`, an `ExternalProject` that builds q3lcc/q3asm for the
+    host).
+- **`USE_RENDERER_DLOPEN` (default ON)** builds each renderer as a DLL. The client
+  loads `renderer_<cl_renderer>` (default `opengl2`) through `Sys_LoadDll` and calls
+  `GetRefAPI` (`client/cl_main.c:3250 CL_InitRef`). With it OFF, exactly one
+  renderer is linked statically into the client.
+- Other options: `USE_OPENAL`, `USE_HTTP`, `USE_CODEC_VORBIS/OPUS`, `USE_VOIP`,
+  `USE_MUMBLE`, `USE_FREETYPE`, `USE_INTERNAL_*`, `BUILD_STANDALONE`.
+
+### 1.3 The platform layer
+
+SDL references, by file:
+
+| File | `SDL_` refs | Responsibility |
+| --- | --- | --- |
+| `sdl/sdl_input.c` | 166 | key translation (`IN_TranslateSDLToQ3Key`), text→`SE_CHAR`, mouse grab/relative, joystick + GameController, `IN_Frame` pumps the SDL queue; 48 `Com_QueueEvent` sites |
+| `sdl/sdl_glimp.c` | 129 | window, GL context (core/compat/ES negotiation), video modes, `GLimp_Init/EndFrame/Shutdown`, fills `glconfig_t` |
+| `sdl/sdl_snd.c` | 42 | `SNDDMA_*` on an SDL audio callback, plus capture for VoIP |
+| `sys/sys_main.c` | 23 | clipboard, CPU feature bits (`SDL_HasSSE`…), SDL version check, `SDL_Quit` |
+| `renderergl2/tr_extensions.c` | 20 | `SDL_GL_GetProcAddress` |
+| `sdl/sdl_gamma.c` | 4 | hardware gamma ramp |
+| `sys/sys_loadlib.h` | — | `Sys_LoadLibrary` = `SDL_LoadObject` (the `DEDICATED` branch already has dlopen/LoadLibrary) |
+
+The main loop is `sys/sys_main.c:~880`: `Com_Init` and then `while(1) Com_Frame();`.
+Emscripten uses `emscripten_set_main_loop(Com_Frame, 0, 1)` instead and defaults
+`com_maxfps 0` and `r_swapInterval 1` (`qcommon/common.c:2754`,
+`renderergl2/tr_init.c:1370`). That is the same inversion eacp needs, and it already
+works. `Com_Frame` paces itself by spinning `NET_Sleep` until `com_maxfps` allows a
+frame (`common.c:~3150`), which has to be neutralised under `GPUView::update`. The
+renderer is single-threaded (ioq3 removed SMP), which matches eacp's main-thread GPU
+rule.
+
+### 1.4 Sound
+
+- `client/snd_main.c` picks a backend: `S_AL_Init` (OpenAL, `snd_openal.c`, 2,746
+  lines) when `s_useOpenAL 1`, otherwise `S_Base_Init` (`snd_dma.c` 1,619 + `snd_mix.c`
+  625, Q3's software mixer).
+- The software mixer paints into a ring buffer `dma_t dma`
+  (`client/snd_local.h:65`: channels, samples, samplebits, **isfloat**, speed,
+  buffer). It talks to the device only through
+  `SNDDMA_Init/GetDMAPos/Shutdown/BeginPainting/Submit` plus
+  `StartCapture/AvailableCaptureSamples/Capture/StopCapture/MasterGain` for VoIP.
+  Implementations are `sdl/sdl_snd.c` (the callback copies from the ring and
+  advances `dmapos`) and `null/null_snddma.c`.
+- Codecs: wav, ogg/vorbis and ogg/opus (`snd_codec*.c`), ADPCM and wavelet for
+  sound compression, an altivec mixer.
+
+This is a much smaller job than dhewm3's: **only `sdl_snd.c` is replaced**. The mixer
+already runs on the game thread and expects a device that pulls from a ring.
+
+### 1.5 The renderer interface
+
+`renderercommon/tr_public.h`, `REF_API_VERSION 8`:
+
+- `refexport_t` has 33 entries: registration, scene building, `RenderScene`, 2D
+  `DrawStretchPic`/`DrawStretchRaw`, cinematics, `BeginFrame`/`EndFrame`,
+  `MarkFragments`, `LerpTag`, fonts, `TakeVideoFrame`.
+- `refimport_t` has the engine services plus **`IN_Init(void *windowData)`**,
+  `IN_Shutdown`, `IN_Restart` and `Sys_GLimpInit`/`Sys_GLimpSafeInit`. That is
+  because the renderer DLL creates the SDL window and hands it back to input.
+
+Under eacp the **window belongs to the app**, so the renderer has to *receive* it.
+
+### 1.6 renderergl2 internals
+
+**qgl.** There are **420 qgl call sites across 127 entry points** in gl2 (gl1 has 364
+across 68, `sdl_glimp.c` 51). By file:
+
+```
+tr_backend 73  tr_glsl 50  tr_vbo 47  tr_init 42  tr_shadows 37  tr_dsa 35
+tr_shade 28    tr_image 24 tr_surface 21  tr_fbo 20  tr_cmds 15   tr_main 10
+tr_sky 9       tr_postprocess 4  tr_extensions 4  tr_flares 1
+```
+
+The most frequent are `GetIntegerv` 22, `BindBuffer` 20, `TextureParameterfEXT` 17,
+`BindAttribLocation` 15, `Vertex3fv` 14 and `DepthRange` 12. gl2 uses DSA through
+`tr_dsa.c` (35 sites), which emulates `EXT_direct_state_access` when the driver lacks
+it.
+
+**State is already an abstract bitfield.** `GL_State(stateBits)` is at
+`tr_backend.c:99`, with `GLS_*` defined at `tr_local.h:1939`:
+
+- source and destination blend factors (9 × 8)
+- `DEPTHMASK_TRUE` and `POLYMODE_LINE`
+- `DEPTHTEST_DISABLE` and `DEPTHFUNC_{EQUAL,GREATER}`
+- `ATEST_*` bits, which in gl2 are **not GL state**: they are forwarded to the shader
+  as `u_AlphaTest`
+
+Next to it sit `GL_Cull` (`tr_backend.c:68`), `GL_BindToTMU` (`:43`),
+`GL_SetProjectionMatrix`/`GL_SetModelviewMatrix` (`:270`), and polygon offset as an
+enable around the stage loop (`tr_shade.c:1700–1784`). Depth range is used for the
+weapon hack (`qglDepthRange`, 12 sites), color mask by `RC_COLORMASK` and the depth
+prepass, and depth clamp for `VPF_DEPTHCLAMP` shadow views (`tr_backend.c:915`).
+
+**Draw funnel.**
+
+- Surfaces are batched into `tess`, a `shaderCommands_t` (`tr_local.h`): xyz, packed
+  int16 normals and tangents, texcoords, lightcoords, uint16 colors and lightdirs.
+- `RB_BeginSurface` → surface emitters → `RB_EndSurface` →
+  `tess.currentStageIteratorFunc`, which is effectively always
+  `RB_StageIteratorGeneric` (`tr_shade.c:1633`).
+- That calls `RB_IterateStagesGeneric` (`:1140`), plus `ForwardDlight` (`:797`),
+  `ProjectPshadowVBOGLSL` (`:975`), `RB_FogPass` (`:1052`) and `RB_RenderShadowmap`
+  (`:1565`).
+- **Every real draw goes through `R_DrawElements`** (`tr_shade.c:41`, 12 callers) →
+  `qglDrawElements`, or through `VaoCache_DrawElements` (`tr_vbo.c:821`).
+  `qglDrawArrays` appears only in a debug path (`tr_shade.c:263`).
+- Geometry: static world and model VAOs (`R_CreateVao*`), a ring "VAO cache" for
+  dynamic tess data (`VaoCache_*`, `tr_vbo.c`), and `RB_UpdateTessVao`. There are 13
+  attribute slots (`ATTR_INDEX_*`, `tr_local.h:499`), including second
+  position/normal/tangent streams for GPU vertex animation, plus bone indices and
+  weights. Streams are non-interleaved.
+- The backend consumes a **command list**: `RC_SET_COLOR, STRETCH_PIC, DRAW_SURFS,
+  DRAW_BUFFER, SWAP_BUFFERS, SCREENSHOT, VIDEOFRAME, COLORMASK, CLEARDEPTH,
+  CAPSHADOWMAP, POSTPROCESS, EXPORT_CUBEMAPS` (`tr_local.h:2466`, handlers in
+  `tr_backend.c:794–1761`).
+
+**GLSL programs and permutations** (`tr_glsl.c`, 1,670 lines; `GLSL_InitGPUShaders` at
+`:960`). There are 15 vp/fp pairs. Uniforms are one global enum of **75**
+(`UNIFORM_*`, `tr_local.h:617`), cached CPU-side per program
+(`shaderProgram_t.uniformBuffer`) and set through DSA `ProgramUniform*`. There are
+**~176 `GLSL_SetUniform*` call sites** (131 in `tr_shade.c`) and 25 `GLSL_BindProgram`
+sites.
+
+| Program | Slots | Permutation bits |
+| --- | --- | --- |
+| `generic` | 64 (≈48 valid) | DEFORM_VERTEXES, TCGEN_AND_TCMOD, VERTEX_ANIMATION, FOG, RGBAGEN, BONE_ANIMATION (vertex XOR bone) |
+| `lightall` | 128 | light type (none/lightmap/vector/vertex), ENTITY_VERTEX_ANIMATION, TCGEN_AND_TCMOD, PARALLAXMAP, SHADOWMAP, ENTITY_BONE_ANIMATION |
+| `fogpass` | 8 (≈6) | DEFORM, VERTEX_ANIM, BONE_ANIM |
+| `dlight` | 2 | DEFORM |
+| `shadowfill` | 4 (3) | VERTEX_ANIM, BONE_ANIM |
+| `depthblur` | 4 | horizontal/vertical × depth-weighted |
+| `calclevels4x` | 2 | first pass or not |
+| singletons | 8 | texturecolor, pshadow, down4x, bokeh, tonemap, shadowmask, ssao, greyscale |
+
+On top of the per-draw bits, **latched cvars are baked in as `#define`s**:
+
+- `r_normalMapping`, `r_specularMapping`, `r_deluxeMapping`
+- `r_parallaxMapping` (relief at 2, `r_parallaxMapShadows`, `r_parallaxMapOffset` as a
+  float literal)
+- `r_cubeMapping` (box parallax at 2), `r_deluxeSpecular`
+- the `r_pbr`/gloss mode (`GLOSS_IS_{GLOSS,SMOOTHNESS,ROUGHNESS,SHININESS}`)
+- `r_sunlightMode`, `r_dlightMode`, `SWIZZLE_NORMALMAP`, `MAX_GLSL_BONES`
+
+The headers are emitted for GLSL `100/120/130/150/300 es` (`tr_glsl.c:256–311`).
+
+**FBOs and post-process** (`tr_fbo.c`, `tr_postprocess.c`). There are about 20 FBOs:
+
+- `renderFbo` (HDR RGBA16F when `r_hdr`) and `msaaResolveFbo`
+- `depthFbo`, `hdrDepthFbo`, `screenScratchFbo`, `textureScratchFbo[2]`,
+  `quarterFbo[2]`
+- `calcLevelsFbo`, `targetLevelsFbo` (auto-exposure)
+- `sunShadowFbo[4]` (cascades), `screenShadowFbo`, `screenSsaoFbo`
+- `pshadowFbos[]`, `renderCubeFbo`, `sunRaysFbo`
+
+Blits go through `FBO_Blit`, `FBO_BlitFromTexture` (a shader quad) and
+`FBO_FastBlit` (`glBlitFramebuffer`, used for MSAA resolve and depth copies).
+`RB_PostProcess` runs tonemap with auto-exposure (calclevels 4× reductions →
+`RB_ToneMap`), bokeh/DOF, sun rays (radial blur, with an **occlusion query** on the
+sun flare) and gaussian blur. Defaults are `r_hdr 1`, `r_toneMap 1`,
+`r_autoExposure 1`, `r_postProcess 1`, `r_depthPrepass 1`, `r_ssao 0`,
+`r_cubeMapping 0`, `r_sunShadows 1`, `r_sunlightMode 1` and `r_drawSunRays 0`.
+
+**`RB_DrawSurfs`** (`tr_backend.c:896`) runs these steps in order:
+
+1. A depth prepass with the color mask off.
+2. Depth copied to `renderDepthImage`/`hdrDepthFbo`.
+3. If the sun is used, the shadowmask pass (cascade compare + optional depth blur) into
+   `screenShadowFbo`.
+4. If `r_ssao`, SSAO at quarter resolution plus two depth-aware blurs.
+5. The main draw list.
+6. The sun, then sun rays into `sunRaysFbo` with an occlusion query.
+7. Flares.
+
+**Shadows and cubemaps are produced by the frontend as extra views:**
+
+- `R_RenderSunShadowMaps(fd, 0..3)` (`tr_main.c:2203`): cascades, `isShadowView`,
+  depth clamp.
+- `R_RenderPshadowMaps` (`:1858`): projected per-entity shadows.
+- `R_RenderDlightCubemaps` (`:1779`).
+- `R_RenderCubemapSide` (`:2549`): cubemaps at `misc_cubemap` entities, falling back
+  to `info_player_deathmatch` positions (`tr_bsp.c:2984`). They are rendered at
+  load time or on demand, then mipmapped with `glGenerateMipmap`.
+- `RB_CapShadowMap` copies the framebuffer into shadow maps with
+  `CopyTexSubImage2D`.
+
+Sun shadows need `q3gl2_sun` in the sky shader, or `r_forceSun`.
+
+**Textures** (`tr_image.c` 3,352 lines, `tr_image_dds.c`): RGBA8, sRGB8_A8, RGBA16,
+RGBA16F, DXT1/3/5, BPTC and **RGTC1/2** (normal maps when
+`r_ext_compressed_textures`). Depth formats are 16, 24 and 32. Mipmaps are generated
+on the CPU or by `glGenerateMipmap`. `NUM_TEXTURE_BUNDLES 7` gives the bind slots:
+diffuse, lightmap, normal, deluxe, specular, shadow, cube.
+
+**Fixed-function and immediate-mode remnants** (gl2 is otherwise clean):
+
+- `qglBegin/End` + `Vertex3fv`: `tr_shadows.c:84,130,276` (`r_shadows 2` stencil
+  volumes + `RB_ShadowFinish`), `tr_main.c:1689` (`R_DebugPolygon`) and
+  `tr_surface.c:1155` (debug axis lines).
+- `qglColor3f` and `GL_POLYGON` are in the same debug paths.
+- `qglDrawBuffer(GL_FRONT/BACK)` is in `tr_cmds.c:472` and `tr_backend.c:1225`.
+- Stencil is used only by `r_shadows 2` and `r_measureOverdraw`.
+
+**Readbacks:** screenshots and video (`tr_init.c:486,948`), **per-flare depth
+readback** (`tr_flares.c:297`, `r_flares` default 0), the stencil readback for
+overdraw, and cubemap export (`tr_backend.c:1794`).
+
+### 1.7 renderergl1 and renderercommon
+
+gl1 is GL 1.x fixed function: `qglTexEnv`, the matrix stack, client arrays,
+multitexture. It defines the "vanilla Q3 look": overbright through hardware gamma, no
+HDR, no tonemap. `renderercommon` is backend-free apart from `qgl.h`. The image
+loaders (BMP/JPG/PCX/PNG/PVR/TGA), the font code (`tr_font.c`, optional FreeType),
+noise and `tr_subs.c` carry over unchanged.
+
+---
+
+## 2. What we start from
+
+- **eacp** (`~/Code/eacp`, `develop` at `4c42f99e`):
+  - The GPU module now has **Metal, D3D12, Vulkan (Linux) and WebGPU**. Linux is no
+    longer the blocker it was for dhewm3 (§7 of the dhewm3 plan); see
+    `Lib/eacp/GPU/README.md` "Linux".
+  - Everything renderergl2 needs exists on paper:
+    - pipeline state: per-pipeline depth compare and write, `depthBias`, cull and
+      front face, blend equation (`BlendState`), `colorWriteMask`, stencil
+    - viewport `near`/`far`, which covers the weapon depth-range hack
+    - render targets, MRT, MSAA targets, sampleable depth
+    - `sampleCompare` with `ComparisonSamplerBinding` (shadow maps)
+    - cube, array and cube-array textures, render into a level or slice
+    - `Frame::generateMipmaps`
+    - formats: RGBA16F, RG11B10F, BC1/2/3/7
+    - samplers as bindings with anisotropy
+    - occlusion queries, `Texture::read`
+    - `StreamingBuffers`, vertex layouts with multiple buffer slots and packed
+      int16/uint16 norm formats
+    - `overrideConstant` (WGSL `override`, specialization constants)
+    - build-time shader precompile (`EACP_SHADER_SET`) and the D3D12 pipeline-state
+      cache and warm-up
+- **dhewm3** (`~/Code/dhewm3`) is the worked example:
+  - `neo/sys/eacp/` (App/View/Input/GLimp, ~7k lines including a 2.8k-line input
+    table)
+  - `CMake/{CPM,Eacp,MakeASound,FindEACP}.cmake`
+  - `neo/sound/snd_makeasound.cpp`: an SPSC queue between the game-thread mixer and
+    the device callback, with a wall-clock fallback when the device stalls
+  - `neo/renderer/RenderBackend_Eacp.cpp` + `RenderProgs_Eacp.cpp`
+  - `regression/gate.sh`
+- **PureDOOM** (`~/Code/PureDOOM/examples/EACP/`) shows the small-app shape: `App.h`,
+  `View.{h,cpp}`, `Input.h`, one header per EDSL shader (`WorldShader.h` etc.),
+  `Audio.cpp`, `CMakeLists.txt`.
+- **MakeASound**: `DeviceManager::start(StreamConfig, Callback)` with output **and
+  input** (VoIP capture), `getStreamSampleRate`/`BlockSize`. It needs CMake ≥ 3.31 and
+  C++20, and depends on eacp-core, which CPM dedupes by name.
+
+Lessons carried over from dhewm3:
+
+- **Reproducible is not correct.** The gate must not write anywhere the game reads,
+  so `fs_homepath` and the config are isolated.
+- Hashes compare **within one build, machine and backend only**. A cross-backend
+  comparison is a perceptual metric, not a hash.
+- Hold the display awake during captures.
+
+---
+
+## 3. Plan
+
+The order matters for one reason: **eacp has no OpenGL**. Once the window is eacp's,
+the GL renderer cannot draw. So, as in dhewm3:
+
+- The seam goes in under GL first.
+- The platform swap and the EDSL backend land on a **second executable** beside the
+  SDL one.
+- The SDL/GL executable is deleted only when the eacp one passes the gate.
+
+Audio does not depend on the window, so it can land on the SDL build early and in
+parallel.
+
+### Phase 0: a cross-platform CMake build with eacp + MakeASound (Windows first)
+
+**Goal:** on `win` (VS 2026 / MSVC 14.52, CMake 4.2.1), `cmake -S . -B build -G Ninja`
+from a `vcvars64` `.bat`, and also `-G "Visual Studio 18 2026"`,
+configures ioq3 **plus** eacp and MakeASound through CPM, with local-checkout
+overrides. It builds the unchanged SDL/GL `ioquake3`, `ioq3ded`, both renderers and
+the game modules, and builds a stub `ioquake3-eacp` that opens an eacp window and
+exits cleanly.
+
+#### Windows baseline build results
+
+This is the "before" that Phase 0's changes are measured against: stock ioq3
+`main@52088b9e`, unmodified, on `win`.
+
+- **It builds cleanly.** 951/951 Ninja steps, **0 warnings**, about 17 s.
+- **Toolchain:** MSVC 14.52 (cl 19.52) from VS 2026 Community
+  (`C:\Program Files\Microsoft Visual Studio\18\Community`), CMake 4.2.1,
+  Ninja 1.13.2, x64.
+- **Paths:** the clone is `C:\Code\QuakeEACP`, the build tree `C:\Build\QuakeEACP`.
+- **Commands.** Put them in a `.bat`; quoting `vcvars` inline from PowerShell into
+  cmd fails.
+
+  ```bat
+  call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+  cmake -S C:\Code\QuakeEACP -B C:\Build\QuakeEACP -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build C:\Build\QuakeEACP
+  ```
+
+- **Outputs** in `C:\Build\QuakeEACP\Release\`:
+  - `ioquake3.exe` (WIN32 GUI subsystem) and `ioq3ded.exe`
+  - `renderer_opengl1.dll` and `renderer_opengl2.dll`
+  - `SDL2.dll`, copied in after the build
+  - `baseq3\` and `missionpack\` with `{cgame,qagame,ui}.dll` plus `vm\*.qvm`
+  - the QVM tools, built through `ExternalProject` into `tools\Release`
+- **Dependencies on Windows:**
+  - SDL 2.32.8 is prebuilt (`code/thirdparty/libs/win64`).
+  - zlib, jpeg, ogg, vorbis and opus are compiled into the targets from
+    `code/thirdparty` as source lists.
+  - OpenAL is headers only and loaded at run time.
+  - HTTP goes through wininet (no curl).
+  - OpenGL is loaded through SDL at run time.
+- **Findings that matter for eacp and MakeASound** (folded into the steps below):
+  - The runtime is **`/MD`** because `CMAKE_MSVC_RUNTIME_LIBRARY` is unset. eacp,
+    MakeASound and ioq3 must agree, so pin it explicitly (step 9).
+  - The global `add_compile_options` (`/W4` and friends) are C-only through a
+    generator expression, so they are safe. The global `add_compile_definitions`
+    **also reach C++** (step 5).
+  - IPO is global, which means **`/GL` in Release** (step 5).
+  - `CMAKE_SOURCE_DIR` is used throughout, so **ioq3 must stay the top-level
+    project**. eacp and MakeASound come in as subprojects, never the other way round.
+  - Any new run-time DLLs must be copied next to `ioquake3.exe` the way
+    `CLIENT_DEPLOY_LIBRARIES` copies `SDL2.dll` (step 10).
+- **Not yet verified:**
+  - the Visual Studio generator
+  - the Debug and RelWithDebInfo configurations
+  - **running anything at all**: there was no game data on the box, and the ssh
+    session runs in session 0, which has no desktop. Whether `ioquake3.exe` +
+    `renderer_opengl2.dll` start and render is still open. It needs data on `win` and
+    a run from an interactive session (`win-desktop`); Phase 1 depends on it.
+
+**Keep from ioq3's CMake:**
+
+- The source lists (`shared_sources`, `server`, `client`, `basegame`, `missionpack`).
+- The QVM toolchain `ExternalProject`.
+- The compiler modules, `identity`, `installer`/CPack, `set_output_dirs`.
+- The vendored zlib/jpeg/ogg/vorbis/opus (static, already in tree).
+- curl/wininet, the `.rc` resources, the stringify-shader step (until Phase 6).
+
+**Change:**
+
+1. `cmake_minimum_required(VERSION 3.31)`, because eacp and MakeASound both require
+   it. Use `project(... LANGUAGES C CXX)` with `CMAKE_CXX_STANDARD 20`. Engine C stays
+   C99.
+2. Add `cmake/CPM.cmake`, `cmake/Eacp.cmake` and `cmake/MakeASound.cmake`, copied from
+   dhewm3's `CMake/`:
+   - `CPMAddPackage(NAME eacp GITHUB_REPOSITORY eyalamirmusic/eacp GIT_TAG develop OPTIONS "EACP_BUILD_WEBVIEW OFF")`.
+   - MakeASound with devices only: no MSampler, Ogg, plugins or hosting, and the
+     `Null` MIDI backend. Input stays on, for VoIP.
+   - Local sources come from `-DCPM_eacp_SOURCE=…` and
+     `-DCPM_MakeASound_SOURCE=…`, documented in `README`/`BUILD.md`.
+   - Pin `GIT_TAG` to a commit once the build is green.
+3. Add a new `QEACP_PLATFORM` option: `SDL` builds today's exe, `EACP` builds the new
+   one, `BOTH` (the default during the port) builds both. Add `cmake/eacp_client.cmake`
+   defining `ioquake3-eacp`.
+4. **The EACP client links its renderer statically** (`USE_RENDERER_DLOPEN` OFF for
+   that target). eacp is static C++ libraries with process-wide singletons
+   (`Device::shared()`, owned by the main thread). A renderer DLL would carry a second
+   copy of them. The SDL target can keep the DLLs.
+5. Scope ioq3's global settings so they don't leak into the dependencies:
+   - **IPO/LTO**: set it per ioq3 target, or only after the `CPMAddPackage` calls.
+     Whole-program `/GL` over eacp on MSVC is slow, and `/LTCG` with mixed C/C++
+     static libraries is a known source of link pain.
+   - The global `add_compile_definitions(__inline__=inline …)` in `msvc.cmake`: make it
+     target-scoped.
+   - macOS `CMAKE_OSX_ARCHITECTURES arm64;x86_64`: turn it into a cache default, so a
+     dev build is native-only.
+   - `CMAKE_SHARED_LIBRARY_PREFIX ""`: harmless, but move it to target properties.
+6. Windows: `WINVER/_WIN32_WINNT=0x0A00`, `NOMINMAX` and `WIN32_LEAN_AND_MEAN` on the
+   eacp TUs (dhewm3 `neo/CMakeLists.txt:311`). `net_ip.c` checks `WINVER < 0x501`,
+   which is harmless. Use `eacp_set_gui_subsystem(ioquake3-eacp)`.
+7. **Never include engine headers wholesale into C++.** The C++ files in `code/eacp/`
+   see engine state only through a narrow `extern "C"` header
+   (`code/eacp/eacp_bridge.h`):
+   - events in (`Com_QueueEvent`-shaped)
+   - `Com_Frame` and `Com_Init`
+   - the `SNDDMA` ring
+   - the renderer backend interface (Phase 2)
+
+   The ioq3 headers have no `__cplusplus` guards. A crude scan found no C++-keyword
+   clashes, but `q_shared.h` macros (`min`/`max`-style, `DotProduct`, …) would collide
+   with eacp headers.
+8. Leave CI alone for now. Phase 0 is verified by hand on `win`. Adding a
+   `windows-eacp` job to `.github/workflows/build.yml` is Phase 7.
+9. Pin the MSVC runtime once, at the top level, before any `CPMAddPackage`:
+   `set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")`, which
+   is `/MD` (today's implicit default, made explicit). Check that eacp and MakeASound
+   do not override it, because mixing `/MT` and `/MD` fails at link time.
+10. Deploy run-time DLLs the same way `SDL2.dll` is deployed today: append them to
+    `CLIENT_DEPLOY_LIBRARIES` or a per-target equivalent with
+    `$<TARGET_RUNTIME_DLLS:ioquake3-eacp>`. That covers DXC/D3D12 Agility DLLs if eacp
+    ships any, and anything MakeASound or miniaudio needs.
+11. ioq3 stays the top-level project (it uses `CMAKE_SOURCE_DIR` throughout), and eacp
+    and MakeASound are subprojects through CPM. Configure only from the ioq3 root.
+
+**Acceptance:**
+
+- On `win`:
+  - A clean configure with no overrides fetches eacp and MakeASound.
+  - A configure with `CPM_*_SOURCE` uses the local checkouts.
+  - Both configurations build `ioquake3.exe`, `ioq3ded.exe`, `renderer_opengl{1,2}.dll`,
+    the game DLLs and the QVMs, plus `ioquake3-eacp.exe`, which opens a window, clears
+    it and quits on close.
+- The SDL `ioquake3.exe` behaves exactly like the baseline above: still 0 warnings in
+  ioq3's own C, with Release built through Ninja. The Debug configuration and the
+  `Visual Studio 18 2026` generator are checked here too, because the baseline did
+  not cover them.
+- A first **run** on `win-desktop` with game data (the baseline ran nothing) shows the
+  SDL/GL build reaching the menu. This is also a precondition for Phase 1.
+- The same tree configures and builds on macOS (studio) as a smoke test. Linux follows
+  in Phase 7.
+
+### Phase 1: the regression gate
+
+The gate replays a demo deterministically, reads back every frame, and hashes it.
+That answers "did this change move a pixel" for one build on one box. A perceptual
+diff answers "does backend B look like backend A".
+
+**Mechanism:**
+
+- `timedemo 1` advances exactly one snapshot per rendered frame regardless of wall
+  time (`cl_main.c` / `common.c:2770`), so the frame count is fixed. Pin the rest of
+  the state:
+  - `com_maxfps 0`, `r_swapInterval 0`
+  - a fixed mode (`r_mode -1; r_customwidth 640; r_customheight 480; r_fullscreen 0`)
+  - `s_initsound 0`, `com_hunkmegs` fixed
+  - `fs_homepath` pointed at a throwaway directory, with `+set fs_basepath` to the
+    data
+  - `cl_renderer` explicit
+- Add a capture cvar `r_gateCapture <dir>`, hooked in `RB_SwapBuffers`
+  (`tr_backend.c:1448`). It reads back the backbuffer through the existing
+  `R_ReadPixels`/screenshot path and appends `frame,xxhash64` to `hashes.txt`, plus a
+  PNG every Nth frame for perceptual comparison. The same hook lands in gl1 (for the
+  vanilla reference) and later in the eacp backend through `Texture::read`.
+- `regression/gate.ps1` (Windows first) and `gate.sh`: `record | capture LABEL |
+  compare A B [--perceptual]`. A capture **refuses** to run if `fs_homepath` resolves
+  into the user's real profile.
+- **Check it in both directions before trusting it:**
+  - two captures of one build match on 100% of frames
+  - a canary (`r_lightmap 1` or `r_hdr 0`) moves nearly all of them
+
+**Determinism hazards to pin in the gate config:**
+
+- Auto-exposure is temporal. That is fine under frame-exact replay, but the gate must
+  start from a cold `vid_restart`.
+- Sun rays use an occlusion query read back with latency: `r_drawSunRays 0` (the
+  default).
+- `r_flares 0` (the default).
+- cgame `rand()` is fine, because the QVM seeds are deterministic per run.
+
+**Data and licensing** (needs a decision, §7):
+
+| Data | Licence | Use |
+| --- | --- | --- |
+| Retail `baseq3/pak0–8.pk3` (1.32) | id proprietary. **Never committed, never in public CI.** | Primary local gate on `win`/studio. The point-release paks carry the standard `demo four` benchmark (verify the file name on the box). Real content, real shaders. |
+| Q3A demo (`demoq3/pak0.pk3`, ioq3 recognises it by checksum, `files.c:178`) | free download, redistribution restricted by id's demo EULA | Same posture as dhewm3's `demo00.pk4`: fetched at configure time, not committed. Usable in private CI. Small: q3dm1, q3dm7, q3dm17, q3tourney2. |
+| OpenArena 0.8.8 | GPLv2 code, data GPLv2/CC mix (redistributable) | The only option for **public CI**. Verify that ioq3 runs OA's `baseoa` QVMs (`+set com_basegame baseoa`) before relying on it. |
+
+For whichever data set, record our **own** short demo with `g_synchronousClients 1;
+record gate` on a fixed map with bots. Commit the `.dm_68` (it is ours, a few hundred
+KB), so the gate does not depend on a demo shipping in the pak. Have the camera walk
+through lit areas, sky, fog, a mirror or portal, liquids, deformed surfaces, a model
+with vertex animation, and an MD5/IQM if the content has one.
+
+**Showcase content caveat:** retail Q3 and OA have **no normal, specular or parallax
+maps and no `q3gl2_sun`**. On stock data, gl2 shows HDR/tonemap/auto-exposure, SSAO,
+cubemaps (auto-placed at deathmatch spawns), `r_genNormalMaps`, and sun shadows only
+with `r_forceSun 1`. A second gate profile, `showcase`, therefore runs with
+`r_forceSun 1 r_ssao 1 r_cubeMapping 1 r_genNormalMaps 1 r_parallaxMapping 1`, and an
+HD/PBR texture pack is an open question.
+
+**Acceptance:**
+
+- On `win`, `gate capture` twice on the SDL/GL gl2 build gives identical hashes, and
+  the canary moves at least 95% of frames.
+- The same holds for gl1 (`vanilla` reference profile) and for the `showcase`
+  profile.
+- Reference PNG sets are archived outside the repo, keyed by box.
+
+### Phase 2: the renderer seam under renderergl2 (on SDL/GL)
+
+**Goal:** every GL call in gl2 sits behind one C interface, `code/renderergl2/tr_rhi.h`,
+with today's bodies moved unchanged into `tr_rhi_gl.c`, at a gate result of **100%
+identical**. Unlike dhewm3, gl2 has GL spread across the frontend helpers, so the seam
+is wider. It still rides existing choke points:
+
+| Area | Choke point today | Seam |
+| --- | --- | --- |
+| Pipeline state | `GL_State`, `GL_Cull`, polygon offset enable, `qglColorMask`, `qglDepthRange`, depth clamp | `RHI_SetState(bits, cull, polyOffset, colorMask)` plus `RHI_SetDepthRange`. The backend records a **pipeline key** (§4). |
+| Programs | `GLSL_InitGPUShader`, `GLSL_BindProgram`, `GLSL_SetUniform*` (CPU cache exists) | Keep the API. The GL backend flushes as now; eacp copies the cached uniform block into the streaming arena at draw. |
+| Geometry | `R_CreateVao*`, `R_BindVao`, `VaoCache_*`, `RB_UpdateTessVao`, `R_DrawElements`, `VaoCache_DrawElements` | `RHI_CreateBuffer/UpdateBuffer`, a vertex layout from `vao_t` attribs, `RHI_DrawIndexed` |
+| Textures | `R_CreateImage2`/upload in `tr_image.c`, `tr_dsa.c`, `GL_BindToTMU` | `RHI_CreateTexture/Upload/GenerateMips/SetSampler`, `RHI_BindTexture(slot)` |
+| Targets | `FBO_Create/Bind/Blit/BlitFromTexture/FastBlit` | `RHI_BeginPass(target, load/clear)`, `RHI_ResolveOrCopy` |
+| Frame | `RB_SwapBuffers`, `RB_DrawBuffer`, clears, viewport and scissor | `RHI_BeginFrame/EndFrame`, `RHI_Clear`, `RHI_SetViewport/Scissor` |
+| Readback and queries | `R_ReadPixels`, flares, cubemap export, sun-flare occlusion query | `RHI_ReadPixels` (async-capable), `RHI_Query*` |
+| Init and capabilities | `tr_init.c` `InitOpenGL`/`GL_SetDefaultState`, `tr_extensions.c` → `glRefConfig` | `RHI_Init` fills a capability struct; `glRefConfig` becomes a view of it |
+
+Rules carried over from dhewm3:
+
+- The free functions stay as one-line forwarders, so the ~176 uniform sites and 12
+  draw callers are not touched.
+- The debug immediate-mode paths (`R_DebugPolygon`, the debug axis, `DrawTris`/
+  `DrawNormals`) stay GL-only behind `#ifdef` and become no-ops in eacp (§6).
+- The window/context half of `sdl_glimp.c` (`GLimp_*`) gets its own small interface,
+  so the eacp host can supply it in Phase 4.
+
+**Acceptance:**
+
+- `grep qgl code/renderergl2/*.c` finds hits only in `tr_rhi_gl.c`, `tr_glsl_gl.c`
+  and `tr_extensions.c`.
+- The gate is 100% identical on `win` (default and showcase profiles).
+- gl1 is untouched.
+
+### Phase 3: audio, SNDDMA → MakeASound (on SDL first)
+
+- Add `code/eacp/snd_makeasound.cpp` implementing the `SNDDMA_*` set:
+  - `SNDDMA_Init` opens the default output through `DeviceManager::start`, picks
+    `dma.speed` from the device rate (Q3 resamples at load), and sets
+    `dma.isfloat=1, samplebits=32, channels=2`.
+  - It allocates a ring sized like `sdl_snd.c` (`s_sdlMixSamples`-equivalent).
+  - The callback copies from the ring and advances an atomic `dmapos`.
+  - `BeginPainting`/`Submit` are no-ops, as on SDL.
+  - The capture functions use a duplex or input stream into a second SPSC ring for
+    VoIP. `MasterGain` is applied in the callback.
+- Take from dhewm3's `snd_makeasound.cpp`: the stall detection (the wall clock paces
+  `GetDMAPos` when the device stops pulling, so `s_soundtime` does not freeze) and
+  device-change recovery (`setAutoRecover`).
+- Selection is a CMake choice. `QEACP_SOUND=MakeASound|SDL` on the SDL executable
+  first. The eacp executable always uses MakeASound. Set `USE_OPENAL` to OFF by
+  default for both. `snd_openal.c`/`qal.c` go in Phase 6.
+
+**Acceptance:**
+
+- On `win`, the SDL build with MakeASound plays menu music, in-game sounds and
+  looped sounds at the right pitch.
+- Unplugging or switching the default device recovers.
+- `s_info` reports the device format.
+- VoIP capture works loopback (`cl_voip 1`, `voip_*`).
+- No `SDL_OpenAudio` is called (check with a breakpoint or log).
+
+### Phase 4: the eacp host, the platform swap (second executable)
+
+Lift PureDOOM's and dhewm3's shape into `code/eacp/`:
+
+- `Main.cpp` with `Apps::run<QuakeApp>()`.
+- `App.h`: a `Window` with a `GPUView` content view, depth + stencil, continuous.
+- `View.{h,cpp}`: `update(FrameTime)` calls `Com_Frame()` once. `com_maxfps` defaults
+  to 0, as under emscripten. Make `NET_Sleep` non-blocking in this build, because
+  pacing belongs to the display link or `setMaxFps`.
+- `Input.{h,cpp}`: a positional `KeyCode` → `keyNum_t` table (`client/keycodes.h`).
+  Character events become `SE_CHAR`. Mouse lock with `rawDelta` becomes `SE_MOUSE`.
+  `GameInput` gamepads become `SE_JOYSTICK_AXIS`/`K_PAD0_*` (mirroring
+  `IN_GamepadMove`). The console key goes through the scan position (`IN_IsConsoleKey`
+  semantics).
+- eacp pushes events while `Com_EventLoop` polls them. Queue them through
+  `Com_QueueEvent` from the callbacks (main thread, so no lock is needed), and
+  `IN_Frame` becomes a no-op apart from mouse-lock policy.
+- `GLimp.cpp` does `GLimp_Init/EndFrame/Shutdown/SetGamma` on the app's window.
+  `glconfig_t` is filled from the drawable size and backing scale; `r_mode` and
+  `r_fullscreen` map to `Window::setFullScreen`. Gamma and overbright move into the
+  final blit (dhewm3 step 4e.7). Note that the GL gate's readback never included the
+  hardware gamma ramp either, so compare pre-gamma.
+- `sys_main.c`: split `main()` from the loop. Replace the clipboard with eacp's, the
+  CPU feature bits with `cpuid`/`__builtin_cpu_supports` (or drop them, since nothing
+  vital reads them), and drop the SDL version check. `sys_loadlib.h` uses
+  dlopen/LoadLibrary unconditionally, so **native game DLLs and QVMs both keep
+  working**.
+- `refimport_t.IN_Init(windowData)` and `Sys_GLimp*`: the host owns the window and
+  passes an opaque `QEacpHost*` to the renderer through `GLimp_Init`.
+- The engine boots first with a **null RHI**: it draws nothing but swaps, so console,
+  menus, map load, demo playback, sound and input can be checked before any pixel.
+
+**Acceptance (`win`):**
+
+- `ioquake3-eacp.exe +map q3dm1` boots, loads the map, plays sound, takes keyboard,
+  mouse and gamepad input (bind checks in the console), and runs `timedemo` to
+  completion with the null RHI.
+- It links no SDL. Check with `dumpbin /dependents` here and `otool -L` on macOS.
+- The SDL exe is unaffected.
+
+### Phase 5: the eacp backend for renderergl2
+
+Add `code/renderergl2/eacp/`: `tr_rhi_eacp.cpp` and one header per program family
+(`GenericShader.h`, `LightAllShader.h`, `FogShader.h`, `DlightShader.h`,
+`ShadowFillShader.h`, `PostShaders.h`, …) written in the EDSL. Use a **lazy pipeline
+cache** keyed as in §4, warmed at `RE_EndRegistration`. Precompile the default config
+with `EACP_SHADER_SET` so D3D12 does not compile HLSL mid-frame.
+
+Steps, each gated (hash gate within the eacp build, perceptual gate against the GL
+captures):
+
+- **5a: frame and 2D.** `RC_SET_COLOR`, `RC_STRETCH_PIC`, `texturecolor` + `generic`
+  (no deforms), images and samplers, cinematics (`UploadCinematic`), the console,
+  menus and fonts. **Acceptance:** the main menu and console render. Perceptual match
+  to GL on menu frames.
+- **5b: world, LDR, no FBOs.** `generic` and `lightall` with lightmap/vertex/vector
+  light, BSP VAOs and the VAO cache through `StreamingBuffers`, all `GLS_*` blend and
+  depth combinations, cull, polygon offset (decals), the depth-range weapon hack, sky
+  and portals/mirrors (`R_MirrorViewBySurface` views). Q3 shader stages:
+  tcGen/tcMod/deform/rgbGen/alphaGen as EDSL helpers, alpha test via `u_AlphaTest` →
+  `discard`. **Acceptance:** `r_hdr 0 r_postProcess 0` frames match GL perceptually
+  on the whole demo.
+- **5c: fog, dlights, models.** `fogpass`, `dlight`/`ForwardDlight`, MD3 vertex
+  animation (two position streams), MDR/IQM bone animation (`MAX_GLSL_BONES` uniform
+  array), flares through an occlusion query instead of the depth readback.
+- **5d: HDR pipeline.** `renderFbo` RGBA16F, MSAA + resolve, the depth prepass with
+  `colorWriteMask::none`, `calclevels4x` auto-exposure, tonemap, gamma and overbright
+  in the final blit, screenshots and `video` through `Texture::read`. **Acceptance:**
+  default-profile perceptual match. The eacp hash gate is stable.
+- **5e: sun shadows.** Four cascades into a depth array or four depth targets,
+  `shadowfill`, `shadowmask` with `sampleCompare`, depth blur, `VPF_DEPTHCLAMP` (gap
+  G1).
+- **5f: SSAO, cubemaps, pshadows, post FX.** SSAO at quarter resolution with blurs.
+  Cubemap capture into a cube render target with per-face passes and
+  `generateMipmaps`, used by `lightall` with box parallax. Pshadows, sun rays (an
+  occlusion query), bokeh and greyscale.
+- **5g: vanilla mode.** `r_vanilla 1` is a cvar preset on the same backend: no HDR,
+  tonemap, normal/spec maps, prepass, SSAO or cubemaps, Q3 overbright and gamma in
+  the final blit, and gl1's texture filtering. **Acceptance:** a perceptual match
+  against the gl1 reference captures within an agreed threshold. List the known
+  differences (gl1's per-vertex fog and dlight projection versus gl2's) rather than
+  chase them.
+
+### Phase 6: removal
+
+All of this happens once the eacp build passes the default, showcase and vanilla
+gates on `win`. Each commit re-runs the gate.
+
+- Delete the SDL executable target.
+- Delete `code/sdl/`, `code/thirdparty/SDL2-*` and `code/thirdparty/libs/`, and
+  `cmake/libraries/sdl.cmake`.
+- Delete `code/renderergl1/` and `cmake/renderer_gl1.cmake`.
+- Delete `tr_rhi_gl.c`, the GL halves of `tr_glsl.c`, `tr_dsa.c`, `tr_extensions.c`,
+  `renderercommon/qgl.h`, `code/renderergl2/glsl/` and the stringify step.
+- Delete `snd_openal.c`, `qal.*`, `cmake/libraries/openal.cmake` and
+  `thirdparty/openal-soft-*`.
+- Delete the `r_shadows 2` stencil volumes and the immediate-mode debug paths (§6).
+- Drop `cl_renderer` and `USE_RENDERER_DLOPEN` for the client.
+- Rename `ioquake3-eacp` → `ioquake3`.
+
+**Acceptance:** dependency checks show no SDL2, OpenGL32 or OpenAL, and
+`grep -r "qgl\|SDL_" code/` is empty outside `thirdparty`.
+
+### Phase 7: the other platforms and CI
+
+- macOS on studio (Metal): `.app` via eacp's plist helpers instead of `Info.plist.in`,
+  codesigning kept.
+- Linux on `linux` (Vulkan; eacp now presents on Wayland/X11).
+- Emscripten through eacp's WebGPU host (dhewm3 has the recipe) replacing
+  `-sUSE_SDL=2`.
+- CI: extend `build.yml` with eacp jobs and run the gate on OpenArena data (if
+  licensing allows) on Linux/lavapipe, where eacp's GPU tests already run headless.
+- `ioq3ded` stays SDL-free and eacp-free throughout.
+
+---
+
+## 4. Pipeline cache and shader composition (design notes)
+
+**Pipeline key** (the Quake3e idea: `vk_find_pipeline_ext` over a `Vk_Pipeline_Def`):
+
+```
+program family + permutation bits      (generic 6 bits, lightall 7, fog 3, …)
+GLS blend src/dst, depthmask, depth func/test, polymode   (stateBits minus ATEST)
+cull (front/back/none, mirror-flipped), polygon offset on/off, colorWriteMask
+vertex layout id (attrib mask + vertex/bone animation streams)
+target signature (color formats, depth/stencil format, sample count)
+global config hash (latched cvars that were #defines)
+```
+
+Keep it as a 64-bit packed key into a flat hash map of `RenderPipeline`. In practice
+Q3 content produces a few hundred live keys per map. Warm them by drawing each
+registered shader once in `RE_EndRegistration` (which already "draws a tiny polygon
+with each texture").
+
+**Permutations as composition.** Each GLSL `#ifdef` becomes a C++ `if` on a flags
+struct evaluated **while `define()` records the graph**. The shader text never sees
+the branch.
+
+```cpp
+struct GenericFlags { bool deform, tcgen, vertexAnim, boneAnim, fog, rgbaGen; };
+struct GenericShader : ShaderProgram {
+    explicit GenericShader(GenericFlags f, const RendererConfig& c) : flags(f), config(c) { compile(); }
+    void define() override {
+        auto pos = flags.vertexAnim ? lerpPositions(...) : flags.boneAnim ? skin(...) : position;
+        if (flags.deform) pos = deformVertexes(pos, normal, u.deformGen, u.deformParams, u.time);
+        auto uv = flags.tcgen ? tcMod(tcGen(...), u.texMatrix) : texCoord;
+        ...
+    }
+};
+```
+
+The shared pieces are free C++ functions over EDSL handles, written once:
+`deformVertexes`, `tcGen`, `tcMod`, `rgbaGen`, `fogFactor`, `skin`, `lightAllBRDF`
+(the specular model per gloss mode) and `parallaxOffset`.
+
+Latched-cvar defines go in a `RendererConfig` captured at `R_Init`, because a
+`vid_restart` rebuilds. Use `overrideConstant` only for values that change without a
+restart, to avoid recompiling (`r_parallaxMapOffset`, `r_deluxeSpecular`).
+
+The 75 uniforms become a per-family uniform struct, filled from the existing
+`uniformBuffer` cache.
+
+**Conventions to fix once, in the backend, not in callers:**
+
+- GL clip z is in [-1,1]; eacp's is [0,1]. Adjust the projection in
+  `GL_SetProjectionMatrix`.
+- GL render targets and texture coordinates have a bottom-left origin. `FBO_Blit` boxes,
+  `CopyTexSubImage` offsets and `glReadPixels` all assume it. Flip in the RHI.
+- GL's default front face is CCW in window space. eacp states the face convention in
+  clip space; mirror views flip cull (`GL_Cull`'s `isMirror`).
+
+---
+
+## 5. Risks and expected eacp gaps
+
+Numbered `G#` so eacp issues can refer to them. Verify each against eacp `develop`
+before filing. Several dhewm3 gaps may already be closed.
+
+| # | Gap / risk | Where it bites | Workaround |
+| --- | --- | --- | --- |
+| G1 | **Depth clamp** has no pipeline field (none found in `GPU/README.md`) | sun shadow cascades (`VPF_DEPTHCLAMP`) | Clamp z in the `shadowfill` vertex shader / pancake to the near plane, or add `RenderPipelineDescriptor::depthClamp` (Metal `setDepthClipMode`, D3D12 `DepthClipEnable=FALSE`, Vulkan `depthClampEnable`) |
+| G2 | **Wireframe** (`GLS_POLYMODE_LINE`) | `r_showtris`, debug only | Cut, or line topology |
+| G3 | **RGTC/BC4/BC5** not in the format list (BC1/2/3/7 only) | `r_ext_compressed_textures` normal maps | Decompress on load, or add BC4/BC5 |
+| G4 | **Many small streaming uploads per frame.** Q3 flushes `tess` per shader change (thousands of draws). | the VAO cache, 2D | `StreamingBuffers` arena (dhewm3 step 8/12 fixed D3D12 upload heaps). Measure early on `win`. |
+| G5 | **D3D12 run-time HLSL compile** of hundreds of permutations | hitches on first sight of a shader | `EACP_SHADER_SET` precompile of the default config, warm-up at registration, pipeline-state cache |
+| G6 | eacp's **cube render target per-face pass** with mip generation, and sampling a cube in `lightall` with LOD | cubemaps | `ColorTarget::slice` + `generateMipmaps`. Verify the cube LOD sampling path in the EDSL. |
+| G7 | Fragment-coordinate builtin (dhewm3 gap 27) | SSAO, shadowmask (screen-space lookups) | `fragmentCoordinate()` now exists. Verify its y origin on all backends. |
+| G8 | Modifier keys as key events (dhewm3 gap 9), mouse buttons 4/5, wheel on `GameInput` (gaps 15, 31) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Check status, then file |
+| G9 | Text input / IME vs positional keys | console typing, `SE_CHAR` | eacp character events, as dhewm3 did |
+| G10 | Display-link continuous mode stops when the display sleeps (dhewm3 gap 13) | gate captures, dedicated listen servers | `caffeinate`/`SetThreadExecutionState` during captures |
+| R1 | **C/C++ boundary**: ioq3 is C99 and headers lack `extern "C"` | everything in `code/eacp/` | the narrow bridge header (Phase 0 item 7) |
+| R2 | **Renderer as DLL** duplicates eacp statics | `USE_RENDERER_DLOPEN` | Static link for the eacp exe (Phase 0 item 4) |
+| R3 | **Global LTO + universal macOS arch** applied to eacp | build time, link failures | Scope them (Phase 0 item 5) |
+| R3b | **MSVC runtime mismatch** (`/MD` implicit in ioq3) and global `add_compile_definitions` reaching C++ deps | link errors, odd macro collisions | Pin `CMAKE_MSVC_RUNTIME_LIBRARY`; target-scope the definitions (Phase 0 items 5, 9) |
+| R3c | ioq3's CMake assumes it is top-level (`CMAKE_SOURCE_DIR`) | embedding ioq3 elsewhere | Keep ioq3 as the root; deps via CPM (Phase 0 item 11) |
+| R3d | Windows box sessions: ssh lands in session 0 (no desktop) | anything that opens a window, including the gate | Run graphical work on `win-desktop` |
+| R4 | `Com_Frame` blocks in `NET_Sleep` for pacing | stutter under `GPUView::update` | `com_maxfps 0` + non-blocking sleep (the emscripten precedent) |
+| R5 | GL-vs-eacp **conventions** (z range, y origin, winding) | every pass | One place in the RHI (§4) |
+| R6 | **Showcase content**: retail/OA lack normal/spec/parallax maps and `q3gl2_sun` | demonstrating the port | `r_genNormalMaps`, `r_forceSun`, an HD/PBR pack (open question) |
+| R7 | Cross-backend comparisons cannot be hashes | the gate | Perceptual metric with per-profile thresholds (dhewm3 used max/mean diff) |
+| R8 | Occlusion-query latency and auto-exposure history | gate determinism | Pin them in the gate profile (Phase 1) |
+
+---
+
+## 6. Proposed scope cuts
+
+- **renderergl1** is not ported. Vanilla mode (5g) replaces it, and its GL build is
+  kept only until the reference captures are archived.
+- **`r_shadows 2`** (stencil shadow volumes, immediate mode, `tr_shadows.c`). Keep
+  `r_shadows 1` (blob/projection) and `r_shadows 4` (pshadows).
+- **Debug drawing**: `R_DebugPolygon`, the debug axis, `r_showtris`/`r_shownormals`
+  wireframe, `r_measureOverdraw` (stencil readback). The cvars stay registered and
+  inert, as in dhewm3.
+- The **OpenAL** backend and **EFX**. Q3's software mixer is the reference sound.
+- `r_preferOpenGLES`, the GL context negotiation, and the `#version 100/120` GLSL
+  fallbacks.
+- **Mumble link** stays (`libmumblelink.c` is not SDL), but it is Windows/Linux only
+  and untested.
+
+---
+
+## 7. Open questions for you
+
+1. **Gate data.** Is retail `pak0–8` (on `win` and studio) acceptable as the primary
+   local gate, with OpenArena (if it runs on ioq3) or the fetched Q3A demo pak for any
+   CI? Where do the paks live on `win`?
+2. **Showcase content.** Is it acceptable to rely on `r_genNormalMaps` + `r_forceSun`
+   on stock maps, or should we pick an HD/PBR texture pack or a gl2-era map with
+   normal/spec maps and `q3gl2_sun`? This affects licensing for anything in CI.
+3. **Vanilla mode bar.** Is a perceptual match to gl1 within a threshold enough, or do
+   you want gl1's exact look, including its fog and dlight methods? The latter means
+   porting parts of gl1's stage logic as extra EDSL programs.
+4. **Keep native game DLLs and QVMs both** (today's default), or settle on QVMs only?
+   Both work after `sys_loadlib.h` drops SDL. Native DLLs are easier to debug.
+5. **Platforms after Windows.** macOS → Linux → web in that order? Linux is now viable
+   through eacp's Vulkan backend, unlike in dhewm3.
+6. **Dedicated server.** Confirm that `ioq3ded` stays pure C with no eacp at all.
+7. **Upstream tracking.** Keep merging `upstream/main` periodically, which argues for
+   keeping the seam minimal and the GL deletion late, or diverge freely after
+   Phase 6?
+8. **Executable naming.** Keep `ioquake3`/`baseq3`/`org.ioquake.*` identifiers, or
+   rebrand (`cmake/identity.cmake`) to avoid confusion with upstream builds?
