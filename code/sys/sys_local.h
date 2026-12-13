@@ -23,7 +23,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
 
-#ifndef DEDICATED
+// ioquake3-eacp (QEACP_HOST) has no SDL
+#if !defined(DEDICATED) && !defined(QEACP_HOST)
 #ifdef USE_INTERNAL_SDL_HEADERS
 #	include "SDL_version.h"
 #else

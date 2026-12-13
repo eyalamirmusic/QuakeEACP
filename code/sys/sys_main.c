@@ -35,7 +35,16 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include <emscripten/emscripten.h>
 #endif
 
-#ifndef DEDICATED
+#if defined(QEACP_HOST)
+// ioquake3-eacp: eacp owns the window and the loop (code/eacp/), no SDL
+#	include <setjmp.h>
+#	include "../eacp/eacp_bridge.h"
+#	if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#		include <intrin.h>
+#	elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#		include <cpuid.h>
+#	endif
+#elif !defined(DEDICATED)
 #ifdef USE_INTERNAL_SDL_HEADERS
 #	include "SDL.h"
 #	include "SDL_cpuinfo.h"
@@ -116,7 +125,7 @@ Restart the input subsystem
 */
 void Sys_In_Restart_f( void )
 {
-#ifndef DEDICATED
+#if !defined(DEDICATED) && !defined(QEACP_HOST)
 	if( !SDL_WasInit( SDL_INIT_VIDEO ) )
 	{
 		Com_Printf( "in_restart: Cannot restart input while video is shutdown\n" );
@@ -148,6 +157,20 @@ char *Sys_GetClipboardData(void)
 {
 #ifdef DEDICATED
 	return NULL;
+#elif defined(QEACP_HOST)
+	char *data = NULL;
+	const char *cliptext = QEACP_Host_GetClipboardText( );
+
+	if ( cliptext && cliptext[0] != '\0' ) {
+		size_t bufsize = strlen( cliptext ) + 1;
+
+		data = Z_Malloc( bufsize );
+		Q_strncpyz( data, cliptext, bufsize );
+
+		// find first listed char and set to '\0'
+		strtok( data, "\n\r\b" );
+	}
+	return data;
 #else
 	char *data = NULL;
 	char *cliptext;
@@ -300,11 +323,23 @@ Sys_Exit
 Single exit point (regular exit or in case of error)
 =================
 */
+#ifdef QEACP_HOST
+// Where Sys_Exit unwinds to while the eacp app is inside QEACP_Init or
+// QEACP_Frame: eacp's loop is still on the stack beneath the engine, so the
+// engine returns to it and the app quits (with the window, the GPU device and
+// the audio device torn down in order) instead of exit() pulling the process
+// out from under it. Only C frames lie between the setjmp and the longjmp.
+static jmp_buf sys_hostExitJmp;
+static qboolean sys_hostInsideEngine = qfalse;
+static qboolean sys_hostQuit = qfalse;
+static int sys_hostExitCode = 0;
+#endif
+
 static Q_NO_RETURN void Sys_Exit( int exitCode )
 {
 	CON_Shutdown( );
 
-#ifndef DEDICATED
+#if !defined(DEDICATED) && !defined(QEACP_HOST)
 	SDL_Quit( );
 #endif
 
@@ -317,6 +352,17 @@ static Q_NO_RETURN void Sys_Exit( int exitCode )
 	NET_Shutdown( );
 
 	Sys_PlatformExit( );
+
+#ifdef QEACP_HOST
+	sys_hostQuit = qtrue;
+	sys_hostExitCode = exitCode;
+
+	if( sys_hostInsideEngine )
+	{
+		sys_hostInsideEngine = qfalse;
+		longjmp( sys_hostExitJmp, 1 );
+	}
+#endif
 
 	exit( exitCode );
 }
@@ -340,7 +386,48 @@ cpuFeatures_t Sys_GetProcessorFeatures( void )
 {
 	cpuFeatures_t features = 0;
 
-#ifndef DEDICATED
+#if defined(QEACP_HOST)
+	// What SDL_Has* answered, from CPUID directly. Only the VM's altivec path
+	// and Com_Init's printout read these.
+#	if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+	int regs[ 4 ];
+
+	__cpuid( regs, 0 );
+	if( regs[ 0 ] >= 1 )
+	{
+		unsigned int edx;
+
+		__cpuid( regs, 1 );
+		edx = (unsigned int)regs[ 3 ];
+		if( edx & ( 1u << 4 ) )  features |= CF_RDTSC;
+		if( edx & ( 1u << 23 ) ) features |= CF_MMX;
+		if( edx & ( 1u << 25 ) ) features |= CF_SSE;
+		if( edx & ( 1u << 26 ) ) features |= CF_SSE2;
+	}
+
+	__cpuid( regs, 0x80000000 );
+	if( (unsigned int)regs[ 0 ] >= 0x80000001u )
+	{
+		__cpuid( regs, 0x80000001 );
+		if( (unsigned int)regs[ 3 ] & ( 1u << 31 ) ) features |= CF_3DNOW;
+	}
+#	elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+	unsigned int eax, ebx, ecx, edx;
+
+	if( __get_cpuid( 1, &eax, &ebx, &ecx, &edx ) )
+	{
+		if( edx & ( 1u << 4 ) )  features |= CF_RDTSC;
+		if( edx & ( 1u << 23 ) ) features |= CF_MMX;
+		if( edx & ( 1u << 25 ) ) features |= CF_SSE;
+		if( edx & ( 1u << 26 ) ) features |= CF_SSE2;
+	}
+
+	if( __get_cpuid( 0x80000001, &eax, &ebx, &ecx, &edx ) && ( edx & ( 1u << 31 ) ) )
+		features |= CF_3DNOW;
+#	elif defined(__ALTIVEC__)
+	features |= CF_ALTIVEC;
+#	endif
+#elif !defined(DEDICATED)
 	if( SDL_HasRDTSC( ) )      features |= CF_RDTSC;
 	if( SDL_Has3DNow( ) )      features |= CF_3DNOW;
 	if( SDL_HasMMX( ) )        features |= CF_MMX;
@@ -780,12 +867,26 @@ void Sys_SigHandler( int signal )
 /*
 =================
 main
+
+ioquake3-eacp (QEACP_HOST): eacp's app owns main() and the loop
+(code/eacp/Main.cpp). Everything main() does before the loop is
+Sys_HostStartup, reached through QEACP_Init; each turn of the loop is
+QEACP_Frame, called from GPUView::update. See below main().
 =================
 */
+#ifdef QEACP_HOST
+static void Sys_HostStartup( int argc, char **argv )
+#else
 int main( int argc, char **argv )
+#endif
 {
 	int   i;
+#ifdef QEACP_HOST
+	// Com_Init keeps pointers into it (com_consoleLines) past this function
+	static char  commandLine[ MAX_STRING_CHARS ] = { 0 };
+#else
 	char  commandLine[ MAX_STRING_CHARS ] = { 0 };
+#endif
 #ifdef PROTOCOL_HANDLER
 	char *protocolCommand = NULL;
 #endif
@@ -794,7 +895,7 @@ int main( int argc, char **argv )
 	Sys_LaunchAutoupdater(argc, argv);
 #endif
 
-#ifndef DEDICATED
+#if !defined(DEDICATED) && !defined(QEACP_HOST)
 	// SDL version check
 
 	// Compile time
@@ -887,7 +988,9 @@ int main( int argc, char **argv )
 	signal( SIGTERM, Sys_SigHandler );
 	signal( SIGINT, Sys_SigHandler );
 
-#ifdef __EMSCRIPTEN__
+#if defined(QEACP_HOST)
+	// The loop is eacp's: QEACP_Frame, once per display refresh
+#elif defined(__EMSCRIPTEN__)
 	emscripten_set_main_loop( Com_Frame, 0, 1 );
 #else
 	while( 1 )
@@ -896,5 +999,70 @@ int main( int argc, char **argv )
 	}
 #endif
 
+#ifndef QEACP_HOST
 	return 0;
+#endif
 }
+
+#ifdef QEACP_HOST
+/*
+=================
+QEACP_Init / QEACP_Frame / QEACP_Shutdown
+
+The eacp host's way into the engine (code/eacp/eacp_bridge.h). Each entry
+point marks where Sys_Exit may unwind to, so that quitting - the console's
+quit, a fatal error, the end of a timedemo with nextdemo quit - returns here
+instead of exit()ing from inside the app's loop.
+=================
+*/
+void QEACP_Init( int argc, char **argv )
+{
+	if( sys_hostQuit )
+		return;
+
+	if( setjmp( sys_hostExitJmp ) )
+		return;
+
+	sys_hostInsideEngine = qtrue;
+	Sys_HostStartup( argc, argv );
+	sys_hostInsideEngine = qfalse;
+}
+
+void QEACP_Frame( void )
+{
+	if( sys_hostQuit )
+		return;
+
+	if( setjmp( sys_hostExitJmp ) )
+		return;
+
+	sys_hostInsideEngine = qtrue;
+	Com_Frame( );
+	sys_hostInsideEngine = qfalse;
+}
+
+void QEACP_Shutdown( void )
+{
+	if( sys_hostQuit || !com_fullyInitialized )
+		return;
+
+	if( setjmp( sys_hostExitJmp ) )
+		return;
+
+	// What SDL's window-close event did: the console's quit, which shuts the
+	// client, server and file system down and ends in Sys_Exit
+	sys_hostInsideEngine = qtrue;
+	Cbuf_ExecuteText( EXEC_NOW, "quit Closed window\n" );
+	sys_hostInsideEngine = qfalse;
+}
+
+int QEACP_QuitRequested( void )
+{
+	return sys_hostQuit;
+}
+
+int QEACP_ExitCode( void )
+{
+	return sys_hostExitCode;
+}
+#endif

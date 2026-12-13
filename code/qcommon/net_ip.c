@@ -1669,6 +1669,12 @@ void NET_Sleep(int msec)
 	if(msec < 0)
 		msec = 0;
 
+#ifdef QEACP_HOST
+	// ioquake3-eacp: Com_Frame runs inside eacp's GPUView::update, paced by
+	// the display link, and must not block it. Poll the sockets and return.
+	msec = 0;
+#endif
+
 	FD_ZERO(&fdr);
 
 	if(ip_socket != INVALID_SOCKET)

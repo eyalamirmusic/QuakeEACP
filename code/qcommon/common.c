@@ -2751,8 +2751,9 @@ void Com_Init( char *commandLine ) {
 	// init commands and vars
 	//
 	com_altivec = Cvar_Get ("com_altivec", "1", CVAR_ARCHIVE);
-#ifdef __EMSCRIPTEN__
+#if defined(__EMSCRIPTEN__) || defined(QEACP_HOST)
 	// Under Emscripten the browser handles throttling the frame rate.
+	// Under eacp (ioquake3-eacp) the display link does, the same way.
 	// Manual framerate throttling interacts poorly with Emscripten's
 	// browser-driven event loop. So default throttling to off.
 	com_maxfps = Cvar_Get ("com_maxfps", "0", CVAR_ARCHIVE);

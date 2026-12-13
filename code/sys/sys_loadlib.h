@@ -20,7 +20,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
 
-#ifdef DEDICATED
+// The dedicated server, and ioquake3-eacp (QEACP_HOST, no SDL), load native
+// game modules with the OS's own loader.
+#if defined(DEDICATED) || defined(QEACP_HOST)
 #	ifdef _WIN32
 #		include <windows.h>
 #		define Sys_LoadLibrary(f) (void*)LoadLibrary(f)
