@@ -1030,7 +1030,10 @@ void QEACP_Init( int argc, char **argv )
 
 void QEACP_Frame( void )
 {
-	if( sys_hostQuit )
+	// Not re-entered: a modal dialog inside the engine (Sys_Error's, while
+	// QEACP_Init is still running) keeps the run loop and the fallback timer
+	// (G10) going, which would otherwise step a half-initialised engine
+	if( sys_hostQuit || sys_hostInsideEngine )
 		return;
 
 	if( setjmp( sys_hostExitJmp ) )
