@@ -106,6 +106,8 @@ set(EACP_APP_SOURCES
     ${SOURCE_DIR}/eacp/Input.cpp
     ${SOURCE_DIR}/eacp/Host.h
     ${SOURCE_DIR}/eacp/Host.cpp
+    ${SOURCE_DIR}/eacp/FallbackTimer.h
+    ${SOURCE_DIR}/eacp/FallbackTimer.cpp
     ${SOURCE_DIR}/eacp/eacp_bridge.h
 )
 
@@ -236,8 +238,22 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         $<$<COMPILE_LANGUAGE:CXX>:-Wall> $<$<COMPILE_LANGUAGE:CXX>:-Wextra>)
 endif()
 if(APPLE)
+    # eacp's Info.plist template in place of cmake/Info.plist.in (the SDL
+    # app's), filled from the same identity as ioquake3.app: version, icon,
+    # copyright. The icon goes into Contents/Resources as a bundle resource.
     eacp_bundle_plist_template(_qeacp_plist)
-    set_target_properties(${EACP_CLIENT_BINARY} PROPERTIES MACOSX_BUNDLE_INFO_PLIST "${_qeacp_plist}")
+    get_filename_component(_qeacp_icon_name ${MACOS_ICON_PATH} NAME)
+    target_sources(${EACP_CLIENT_BINARY} PRIVATE ${MACOS_ICON_PATH})
+    set_source_files_properties(${MACOS_ICON_PATH} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_target_properties(${EACP_CLIENT_BINARY} PROPERTIES
+        MACOSX_BUNDLE_INFO_PLIST "${_qeacp_plist}"
+        MACOSX_BUNDLE_ICON_FILE ${_qeacp_icon_name}
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PRODUCT_VERSION}
+        MACOSX_BUNDLE_BUNDLE_VERSION ${PRODUCT_VERSION}
+        MACOSX_BUNDLE_LONG_VERSION_STRING ${PRODUCT_VERSION}
+        MACOSX_BUNDLE_COPYRIGHT ${COPYRIGHT})
+    unset(_qeacp_icon_name)
+    unset(_qeacp_plist)
 endif()
 
 # GUI subsystem (WIN32_EXECUTABLE + /ENTRY:mainCRTStartup, so a plain

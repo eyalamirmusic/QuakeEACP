@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FallbackTimer.h"
 #include "Host.h"
 #include "Input.h"
 #include "View.h"
@@ -53,5 +54,9 @@ struct App
     Graphics::GameInput gameInput {window};
 
     View view;
+
+    // Steps the engine while the display link does not (G10). Destroyed
+    // first, so it never calls into a view that is going away.
+    FallbackTimer fallbackTimer {view};
 };
 } // namespace QEACP

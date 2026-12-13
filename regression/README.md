@@ -25,7 +25,8 @@ size and SHA-256) from the archive.org mirror of ftp.idsoftware.com or from
 the Wayback Machine. It skips the installer's 5468-byte makeself header and
 extracts the pak and `Help/Q3A_EULA.txt` from the gzip tarball behind it. The
 pak is always verified and refused on a mismatch. `fetch_demo_data.sh` is an
-untested POSIX twin.
+POSIX twin. Its direct-pak path was run on Linux (`linux`) and macOS (studio),
+and its installer fallback has not been tried.
 
 ### How the engine runs on the demo pak
 

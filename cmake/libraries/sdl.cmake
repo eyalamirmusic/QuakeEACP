@@ -1,4 +1,6 @@
-if(NOT BUILD_CLIENT)
+# Only the SDL client (ioquake3) and its GL renderers use SDL: an EACP-only
+# build (QEACP_PLATFORM=EACP) needs no SDL installed at all.
+if(NOT BUILD_CLIENT OR NOT BUILD_SDL_CLIENT)
     return()
 endif()
 
@@ -53,7 +55,13 @@ if(USE_INTERNAL_SDL AND HAVE_INTERNAL_SDL)
         message(FATAL_ERROR "HAVE_INTERNAL_SDL set incorrectly; file a bug")
     endif()
 else()
-    find_package(SDL2 REQUIRED)
+    find_package(SDL2)
+    if(NOT SDL2_FOUND)
+        message(FATAL_ERROR "SDL2 development files not found, and the SDL client "
+            "(ioquake3) needs them. Install them (Fedora: sdl2-compat-devel, "
+            "Debian/Ubuntu: libsdl2-dev), or build the eacp client alone with "
+            "-DQEACP_PLATFORM=EACP.")
+    endif()
 endif()
 
 list(APPEND CLIENT_LIBRARIES ${SDL2_LIBRARIES})

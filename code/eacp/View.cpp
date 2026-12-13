@@ -1,6 +1,7 @@
 // ioquake3-eacp: the window's contents, and the engine's host (View.h).
 
 #include "View.h"
+#include "FallbackTimer.h"
 #include "Host.h"
 #include "Input.h"
 #include "eacp_bridge.h"
@@ -54,6 +55,8 @@ void View::startEngine()
 
 void View::update(Threads::FrameTime)
 {
+    FallbackTimer::updateCalled();
+
     if (quitting)
         return;
 
