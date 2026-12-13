@@ -61,6 +61,7 @@ pwsh regression\gate.ps1 capture van --profile vanilla       # renderergl1
 pwsh regression\gate.ps1 capture show --profile showcase     # gl2 + sun, SSAO, cubemaps, normal/parallax
 pwsh regression\gate.ps1 capture canary --set r_lightmap 1   # extra cvars
 pwsh regression\gate.ps1 capture sun --set r_forceSun 1      # sun shadows (the demo maps have no q3gl2_sun)
+pwsh regression\gate.ps1 capture cube --set r_cubeMapping 1 --set r_arb_seamless_cube_map 1  # cubemaps (GL reference: seamless, as eacp always is)
 pwsh regression\gate.ps1 menu gl                              # main menu + console, ioquake3.exe
 pwsh regression\gate.ps1 menu eacp --exe ioquake3-eacp.exe    # the same from the eacp exe
 pwsh regression\gate.ps1 compare gl\menu eacp\menu --perceptual

@@ -31,7 +31,9 @@ everything before it is on `main`. eacp is pinned to `43de65c4`
      `r_dlightMode 2` (G31, with `shadowfill`) and the sun's depth blur
      (`r_shadowBlur`, forced 0: SSAO's `depthBlur` programs). The depth SSAO reads
      is there since 5e (the MSAA depth resolve and the direct-to-window depth
-     copy, `QEacpR_CopyDepth`).
+     copy, `QEacpR_CopyDepth`). 5f-B (cubemaps and `r_dlightMode 2`; no
+     `shadowfill` needed, G31) is done on branch `phase5f-b`, not merged: see "As
+     built (notes from 5f-B)".
   3. **5g** vanilla mode, then **Phase 6** (removal), then the rest of **Phase 7**
      (web, CI, the "Not verified yet" list).
 - **Loose ends:**
@@ -1411,6 +1413,124 @@ of pixels), and the shadows land where GL's do:
   precision (D32F planes against GL's D24; emulating D24 in the shaders changed
   nothing measurable) accounts for it.
 
+**As built (notes from 5f-B; branch `phase5f-b`): cubemaps and `r_dlightMode 2`.**
+
+- **Where renderergl2's cubemaps come from.** With `r_cubeMapping` on, the map
+  load (`R_LoadBSP`) takes cubemap origins from an `env.json`, else the
+  `misc_cubemap` entities, else **the `info_player_deathmatch` spawn points**.
+  The demo maps have no cubemap entities and no `cubemaps/<map>/*.dds`, so q3dm7
+  (the gate demo) gets 14 cubemaps from its 14 spawn points, all rendered at load
+  by `R_RenderMissingCubemaps`: 6 views each (fov 90, `VPF_NOVIEWMODEL |
+  VPF_NOCUBEMAPS`) into `tr.renderCubeFbo`, which `RB_BeginDrawingView`
+  re-attaches to face N of `*cubeMapN` (RGBA8, 128², `r_cubemapSize`, a full
+  chain), then `RHI_GenerateMipmaps` after each face. Every world surface takes
+  its nearest cubemap (`R_AssignCubemapsToWorldSurfaces`), models
+  `R_CubemapForPoint`. That is what was exercised: 84 face views at load, about
+  11k draws into faces, and about 96k lightall draws reading a cube over the 800
+  frames (the eacp counters in `gfxmeminfo`). No cubemap is redrawn per frame (the
+  dynamic path in `RE_RenderScene` is `if (0)`), and `R_LoadCubemaps`' DDS path,
+  `r_cubeMapping 1`'s `exportCubemaps` and `misc_cubemap`/`env.json` maps were not.
+- **Cube targets.** A texture whose faces the engine allocates
+  (`GL_TEXTURE_CUBE_MAP_POSITIVE_X + i`, level by level) is a cube target
+  (`QEacpR_TextureDefineCube`: `TextureDescriptor::cube`, `renderTarget`,
+  `mipLevels` with no pixels), made at its first use, with a depth plane only
+  when an FBO draws into its faces (the cubemaps; `r_dlightMode 2`'s 32 shadow
+  cubes, only ever copied into, have none: 512² × 6 × 4 bytes of depth each
+  would be about 200 MB). An FBO with a cube face attached binds that face
+  (`QEacpR_BindCubeFace`), a pass with a `ColorTarget::slice`
+  (`beginMultiTargetPass`) whose depth is the same face of the cube's plane;
+  re-attaching while bound rebinds, as GL draws into what is attached. The mips
+  are `Frame::generateMipmaps` on the cube (each face from its own level 0). Cube
+  pixel uploads (a DDS cubemap) are refused with a one-time warning; reading a
+  face back (`exportCubemaps`) and flare probes in a face return nothing.
+- **Orientation (option A).** GL puts a face's texel row 0 at the viewport's
+  bottom and eacp at its top, and a cube is sampled by texel rows, so draws into
+  a face have clip y negated (the C half's MVP, the matrix's second row), and
+  their pipelines reverse the front face to match (pipeline key bit 63): culling
+  and `gl_FrontFacing` stay GL's. No proxy target or flipped copy. Faces upload
+  and sample in GL's order and orientation in eacp (Texture.h), so nothing else
+  changes.
+- **Units have two bindings.** GL keeps a 2D and a cube binding per unit, and
+  renderergl2 relies on it: `TB_CUBEMAP` is `TB_SHADOWMAP4`, and `ForwardDlight`
+  binds a shadow cube on the sun's `TB_SHADOWMAP`. `RHI_BindTexture` keeps
+  `GL_TEXTURE_CUBE_MAP` bindings apart (`boundCubes[]`), so neither replaces the
+  2D one.
+- **lightall's cube term** (`USE_CUBEMAP`, `USE_BOX_CUBEMAP_PARALLAX`) is
+  lightall_fp's: EnvironmentBRDF, `reflect(E, N)` moved by `u_CubeMapInfo`'s
+  parallax, `sampleLevel` at `ROUGHNESS_MIPS * roughness` (the C half computes
+  ROUGHNESS_MIPS from `r_cubemapSize` as GLSL_GetShaderHeader does and passes it
+  in `lightInfo.z`), squared under PBR, between the ambient term and the sun's;
+  hitCube for `r_cubeMapping 2`. It is the variant bit `QEACP_LIGHTALL_CUBEMAP`
+  (0x8000), set only where the draw reads a defined cube and
+  `u_EnableTextures.w` is not 0 (GL adds exactly 0 elsewhere), and
+  `QEACP_LIGHTALL_BOXPARALLAX` (0x10000) for mode 2. lightall's variant bits are
+  now 17 (`variantBitsFor` 0x1ffff); the 17th goes in pipeline key bit 62 (bits
+  32-47 hold 16), and the program key holds 17 under bit 24 already. The cube is
+  lightall's seventh texture (G13: 7 of 8); a draw without the bit binds a 1×1
+  black cube. Sampling is linear and clamped with linear mips (trilinear, as
+  `r_textureMode`'s default), and always seamless (G70). No new program ids,
+  cvars or eacp change.
+- **`r_dlightMode 2` (G31), and why `shadowfill` is not written.** The latch to
+  1 is gone and mode 2 runs GL's path: before the main view
+  `R_RenderDlightCubemaps` draws six 90° views per dlight (512², into
+  `tr.renderFbo`) and `RB_CapShadowMap` copies each into a face of the dlight's
+  `tr.shadowCubemaps[]` (`RHI_CopyFramebufferToTexture` on a cube face:
+  `QEacpR_CopyToCubeFace`, a nearest draw with GL's row order). But those views
+  carry `VPF_DEPTHSHADOW` as well as `VPF_SHADOWMAP`, so `RB_DrawSurfs` draws
+  only their depth prepass (generic programs, colour mask none), and
+  `RB_StageIteratorGeneric` tests `backEnd.depthFill` before `VPF_SHADOWMAP`:
+  `RB_RenderShadowmap` (`tr.shadowmapShader`, shadowfill) is **never reached**,
+  in GL either. And nothing reads the cubes: `ForwardDlight` binds them as cubes,
+  and the `USE_SHADOWMAP` GL puts on every lightall in mode 2 samples the 2D map
+  only in the sun's variants. So GL's mode 2 picture is mode 1's (800/800
+  identical frames on Windows and macOS), and eacp's too; the copies do happen
+  (42 face copies over the demo, from the dlights' views).
+
+**Acceptance (5f-B)**, every frame of the gate demo (`r_gateCaptureEvery 1`,
+`--perceptual`), GL against eacp with the same cvars. `r_arb_seamless_cube_map`
+is 0 by default, so GL filters cubes across face edges without blending, while
+eacp is always seamless (G70): the comparisons are given against GL both ways,
+and seamless GL is the like-for-like one.
+
+- **Windows** (`win` build, `win-desktop` RTX 5070 Ti, D3D12; captures `p5fb-*`
+  in `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\`):
+  - The feature is visible: GL `r_cubeMapping 1` against GL without moves the
+    picture by an average mean of 1.27 (1.30 and 83% of pixels on macOS); mode 2
+    against mode 1 by 0.19 (27.5%).
+  - `r_cubeMapping 1`: against seamless GL **0.012**, 3.05% of pixels, worst
+    frames 0.03 (193, 198, 242-244, about 7%), worst max 190; against default GL
+    0.024, 5.98%, worst frames 17-19 (0.15, 35%: the seams).
+  - `r_cubeMapping 2` (box parallax): seamless GL **0.012**, 3.02%, worst 0.03;
+    default GL 0.024, 5.88%.
+  - `r_cubeMapping 1` with `r_hdr 0 r_postProcess 0`: 0.019 against default GL
+    (4.65%); with `r_pbr 1` (seamless GL): **0.010**, 2.81%; with the sun
+    (`r_forceSun 1`, seamless GL): 0.027, 3.17%, worst 0.25 at frame 392 (the
+    sun's edges, G53, as in 5e).
+  - `r_dlightMode 2`: against GL **0.007**, 1.97%, which is the default
+    profile's own figure (0.007, 1.97%); GL mode 1 against mode 2 800/800
+    identical, eacp mode 1 against mode 2 800/800 hash-identical.
+  - Hash gate: the default profile, `r_hdr 0 r_postProcess 0` and the 5e sun
+    (`r_forceSun 1`), with 5f-B's features off, are 800/800 identical to `main`'s
+    captures (`p5e-base-eacp`, `p5e-base-eacp-ldr`, `p5e-eacp-sun1`); two cold
+    `r_cubeMapping 1` runs and two cold sun runs 800/800 identical.
+- **macOS** (`macbook`, M5 Max, Metal; GL is `ioquake3.app`; `p5fb-mac-*`):
+  `r_cubeMapping 1` against seamless GL **0.002** (0.36%, worst 0.01), against
+  default GL 0.016 (3.45%); mode 2: **0.002** (0.36%) and 0.016 (3.48%);
+  `r_dlightMode 2` 0.002 (0.36%), GL and eacp mode 1 against mode 2 800/800
+  identical; default, LDR and sun 800/800 identical to `p5e-mac-eacp-*`; two cold
+  runs of each cube mode 800/800 identical.
+- **Linux** (`linux`, M1 Max, Vulkan, headless KWin; GL reference macOS's;
+  `p5fb-vk-*`): `r_cubeMapping 1` against seamless GL **0.005** (0.68%, worst
+  frames 368-375 at 0.06-0.08, about 8%), mode 2 **0.005** (0.68%), next to 5e's
+  0.004 without cubes; default, LDR and sun 800/800 identical to
+  `p5e-vk-*`; two cold runs of each cube mode 800/800 identical; mode 1 against
+  mode 2 800/800 identical.
+- **Not verified:** maps with `misc_cubemap` or `env.json`, DDS cubemaps,
+  `exportCubemaps`, `r_cubemapSize` other than 128, cubemaps with MSAA, WebGPU
+  (G6, G14: no GPU mips there). On D3D12 every-frame captures run at about 7 fps
+  with or without 5f-B (as `main`'s did in 5e): the gate's per-frame readback,
+  not the cubes.
+
 ### Phase 6: removal
 
 All of this happens once the eacp build passes the default, showcase and vanilla
@@ -1633,14 +1753,14 @@ are as of when they were found. G25–G29, G33–G39 and G41–G49 are unused. G
 | G3 | **RGTC/BC4/BC5** | **closed** (BC4/BC5 added) | `r_ext_compressed_textures` normal maps | — |
 | G4 | **Many small streaming uploads per frame.** Q3 flushes `tess` per shader change (thousands of draws). | **addressed** (`StreamingBuffers` on the D3D12 upload heap; dhewm3 gap 28 closed) | the VAO cache, 2D | Measure early on `win`. |
 | G5 | **D3D12 run-time HLSL compile** of hundreds of permutations | tooling exists (`EACP_SHADER_SET`, `D3D12PipelineCache`, `ShaderWarmUp`); override recompile cost remains (G15) | hitches on first sight of a shader | Precompile the default config, warm up at registration |
-| G6 | **Cube render target per-face pass** with mips, and cube sampling with LOD in `lightall` | **supported** (`ColorTarget` level/slice on a cube, per-face `generateMipmaps`, `sampleLevel` on `TextureCube`), except GPU mips on WebGPU (G14) | cubemaps | — |
+| G6 | **Cube render target per-face pass** with mips, and cube sampling with LOD in `lightall` | **supported, used** (5f-B: `ColorTarget::slice` on a cube with `beginMultiTargetPass`, the face's depth plane, per-face `generateMipmaps`, `sampleLevel` on `TextureCube`; RGBA8 cubes, so the sRGB mip caveat does not arise), except GPU mips on WebGPU (G14) | cubemaps | A face is drawn with clip y negated and the front face reversed (GL's row 0 is the viewport's bottom) |
 | G7 | Fragment-coordinate builtin (dhewm3 gap 27) | **closed** (top-left, pixel centres at .5, all backends) | SSAO, shadowmask (screen-space lookups) | — |
 | G8 | Modifier keys, mouse buttons 4/5, wheel | **partial**: Windows/Linux view callbacks deliver modifier keys, macOS doesn't (dhewm3 gap 9); `MouseButton {Left,Right,Middle,Other}`, so no `MOUSE4/5` (gap 15); wheel is on view callbacks but `GameInput` has no scroll event (gap 31); `backendOwnsKeys/Mouse` are private (gap 30) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Wheel from view callbacks; file the rest |
 | G9 | Text input / IME vs positional keys | **partial**: `KeyEvent::characters` works for `SE_CHAR`; no desktop IME/composition | console typing, `SE_CHAR` | `KeyEvent::characters`, as dhewm3 did |
 | G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13). On Linux/Wayland `GPUView` stays idle while the surface is hidden (no frame callbacks) | gate captures, listen servers, net and sound stall | Windows: none needed, as D3D12's `GPUView::update` keeps ticking while minimised (checked in Phase 4). macOS and Linux: **done**, `code/eacp/FallbackTimer` steps the engine at 60 Hz after 100 ms without a `render` (early Phase 7; since 5a's integration through `View::stepWithoutFrame`, G21). `caffeinate`/`SetThreadExecutionState` during captures |
 | G11 | **EDSL uniform arrays** | **workaround** (5c; README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | 5c: bone rows streamed per draw into a `Uniform<InputBuffer>`, `read4` ×3 per bone |
 | G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **workaround** (5c; per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | 5c: a storage side buffer per static vao indexed by `vertexId` (all MD3 frames; IQM indexes and weights as floats) |
-| G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **open** | `lightall` (7 bundles) | Share samplers across textures; fixed sampling per family |
+| G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **open** | `lightall` (7 bundles; 5f-B: 7 textures of 8 with the cube) | Share samplers across textures; fixed sampling per family |
 | G14 | **WebGPU**: no occlusion queries, no GPU mip generation | **open** | flares, sun rays, cubemap mips on the web | CPU mips / skip on web |
 | G15 | **D3D12 override-constant recompile**: each distinct override value set is a run-time FXC compile; precompiled DXBC covers defaults only | **open** | any `overrideConstant` changed at run time | Uniforms instead (§4) |
 | G16 | **No uncapped `GPUView` update mode**: `update` runs at most once per display refresh (found in Phase 4) | **open** | `timedemo` is capped at the display rate (32 Hz on `win-desktop`, through its remote display adapter); the eacp gate and benchmarks need it uncapped | None while each `Com_Frame` is tied to a present: needs an uncapped mode (present without vsync, update as fast as possible) |
@@ -1653,7 +1773,7 @@ are as of when they were found. G25–G29, G33–G39 and G41–G49 are unused. G
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**, partly closed in 5d: `GL_RGBA16F`/`GL_RGB16F` are `RGBA16Float` and `GL_R32F` `R32Float`; the RHI still converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload, and `GL_RGBA16` (HDR `.hdr` lightmaps, absent from retail data) to RGBA8 | memory, and 16-bit images | Map `GL_R8`/`GL_RG8`/`GL_RGBA16` to eacp formats when content needs them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
-| G31 | **`r_dlightMode 2` (dlight cube shadow maps)** is not drawn by the eacp backend (found in 5c) | **open**, ours (not eacp's) | shadowed dlights: `R_RenderDlightCubemaps` renders 6 views per dlight into cube FBOs | The eacp backend latches it to 1 with a warning. Needs cube render targets (G6) on top of 5d's FBO path, with 5f, and `shadowfill` (`tr.shadowmapShader`, drawn only for these `VPF_SHADOWMAP` views; 5e's sun does not use it) |
+| G31 | **`r_dlightMode 2` (dlight cube shadow maps)** is not drawn by the eacp backend (found in 5c) | **closed** (5f-B) | shadowed dlights: `R_RenderDlightCubemaps` renders 6 views per dlight, copied into cube faces | The latch is gone; the views and the face copies (`QEacpR_CopyToCubeFace`) run as on GL. `shadowfill` is not written: the views are `VPF_DEPTHSHADOW` too, so only their depth prepass draws and `RB_RenderShadowmap` is unreachable, in GL as well, and nothing samples the cubes; GL's mode 2 picture is mode 1's (800/800), and eacp's is too |
 | G32 | **Flare occlusion costs a wait per view** (found in 5c) | **open**, ours | `r_flares 1`: `QEacpR_TestDepths` flushes the frame and waits for the query results, as the GL readback stalled | Read the previous frame's results instead (a frame of latency, as Quake3e does), at the cost of the gate's determinism (R8) |
 | G40 | **No depth-only render target** (found in 5d): a depth plane belongs to a colour target (`TextureDescriptor::depth`; `DepthTarget` names another target's plane) | **workaround** (5e), as GL does | the sun's four shadow maps and the projected shadows (5e/5f): GL's FBOs there carry a dummy RGBA8 colour renderbuffer anyway (the engine's own FIXME), so the same works here at the same cost | 5e: the dummy renderbuffer is the target owning the shadow map's plane (5d's `depthOwner`), made with `sampleableDepth`; a depth image no FBO draws into (`tr.renderDepthImage` with `r_hdr 0`) is its own slot as an RGBA8 target whose colour nothing reads. eacp: a depth-only texture kind would save the colour plane |
 | G50 | **Wayland: a `Window::setSize` right after the window maps does not stick** (found running 5b on Vulkan, under a headless KWin) | **workaround** | `GLimp_Init` resizes the 2560x1440 window to the mode (640x480); the window keeps its old size until a second request. Likely a configure that still names the old size, which `WaylandWindow::configure` takes as the floating size (not traced further). The host's resize check then ran a `vid_restart` mid-timedemo | `IN_Frame` asks for the mode's size again with a fixed `r_mode` instead of restarting (only `r_mode -2` restarts). eacp: ignore a configure size older than the client's last `setSize` for a floating window, or let `setSize` win (eacp issue 22) |
@@ -1661,6 +1781,7 @@ are as of when they were found. G25–G29, G33–G39 and G41–G49 are unused. G
 | G52 | **Scene captures (`gate scene`) are not repeatable with HDR on** (found integrating 5c/5d) | **open**, gate method (not a renderer bug) | `RB_ToneMap` recomputes the target levels only every 6th `tr.frameCount`, and the count at a scene's capture depends on how many frames the map load drew, so two runs of one exe can tonemap with different levels: the `portal` scene (a bright animated portal) moved 3-10 in mean between runs of the same exe on D3D12 and Vulkan, `md3lerp` 0.27 on Metal. On Metal (only), a run also sometimes lands one fixed-time frame off, shifting time-animated shaders (the torch, the portal's lights) by the same amount, even with `r_autoExposure 0` | Compare scenes with `--set r_autoExposure 0` (then the same exe is repeatable, and GL against eacp is 0.002-0.005), and read a Metal GL-against-eacp scene diff of about 0.27 as this; the timedemo gate is unaffected (cold start, frames by snapshot). A fix: a scene autoexec that pins the levels phase, or the Metal host's frame stepping (G10/G21) looked at |
 | G53 | **Sun shadow edges differ from GL's by a level or two** (found in 5e) | **open, by nature** (not a bug found) | `r_forceSun 1` GL against eacp: 0.017-0.022 average mean against 0.002-0.007 without the sun; the worst frames (194-196, 384-395, about 9% of pixels) are shadow edges and, when the player stands on an edge, the whole view weapon (its mask is one point a few units ahead of the eye, so it takes one edge value) | Measured on D3D12: not the PCF rotation (`r_shadowFilter 0` gives 0.019 against 0.022) and not depth precision (eacp's depth planes are 32-bit float on every backend, GL's 24-bit fixed; quantising the cascades, the reference and the view's depth to 24 bits changed nothing measurable, so it was not kept). Left: the hardware comparison filter's sub-texel weights and rounding, which differ between APIs as between drivers |
 | G54 | **A depth copy is a draw** (found in 5e) | **open**, ours; eacp has no depth blit or copy | the MSAA depth resolve and the direct-to-window depth copy (`QEacpR_CopyDepth`): a pass with a full-plane quad writing fragment depth, only when the view's depth is read (sun, SSAO); and the frame target is always `sampleableDepth`, which on D3D12 is a typeless resource and a pair of barriers per pass that attaches it | Make the frame target sampleable only when `r_hdr 0` without MSAA has a sun (a redefinition, as targets are now); eacp: `Frame::copyDepth` (and a depth resolve), which D3D12 and Vulkan have natively |
+| G70 | **Cube sampling is always seamless** (found in 5f-B) | **open, by nature**; eacp has no per-sampler seamless switch (Metal and Vulkan are seamless, D3D12 always) | `r_cubeMapping` against GL's default `r_arb_seamless_cube_map 0`, which filters each face alone: 0.024 against 0.012 (D3D12) and 0.016 against 0.002 (Metal) with seamless GL, the difference along face edges in the low mips | Compare against GL with `r_arb_seamless_cube_map 1`; GL's non-seamless filtering is the artefact, not eacp's |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
