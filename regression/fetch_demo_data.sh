@@ -1,8 +1,9 @@
 #!/bin/sh
 #
 # Fetch the Quake III Arena demo data (demoq3/pak0.pk3) for the regression
-# gate. The POSIX twin of fetch_demo_data.ps1 (only the PowerShell one is
-# tested); see that script and README.md for the sources and the licence:
+# gate. The POSIX twin of fetch_demo_data.ps1 (its direct-pak path was run on
+# Linux and macOS, its installer fallback has not been tried); see that script
+# and README.md for the sources and the licence:
 # id Software's Q3A demo EULA, personal and non-commercial use only, never
 # committed, never redistributed.
 #
