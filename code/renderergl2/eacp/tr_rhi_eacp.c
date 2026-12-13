@@ -75,11 +75,11 @@ QEACP_CHECK( lightmap, QEACP_LIGHTALL_LIGHTMAP == LIGHTDEF_USE_LIGHTMAP );
 QEACP_CHECK( lightvector, QEACP_LIGHTALL_VECTOR == LIGHTDEF_USE_LIGHT_VECTOR );
 QEACP_CHECK( lightvertex, QEACP_LIGHTALL_VERTEX == LIGHTDEF_USE_LIGHT_VERTEX );
 QEACP_CHECK( lightmask, QEACP_LIGHTALL_LIGHT_MASK == LIGHTDEF_LIGHTTYPE_MASK );
-QEACP_CHECK( tbdiffuse, QEACP_TEXTURE_DIFFUSE == TB_DIFFUSEMAP );
-QEACP_CHECK( tblightmap, QEACP_TEXTURE_LIGHTMAP == TB_LIGHTMAP );
-QEACP_CHECK( tbnormal, QEACP_TEXTURE_NORMAL == TB_NORMALMAP );
-QEACP_CHECK( tbdeluxe, QEACP_TEXTURE_DELUXE == TB_DELUXEMAP );
-QEACP_CHECK( tbspecular, QEACP_TEXTURE_SPECULAR == TB_SPECULARMAP );
+QEACP_CHECK( tbdiffuse, (int)QEACP_TEXTURE_DIFFUSE == (int)TB_DIFFUSEMAP );
+QEACP_CHECK( tblightmap, (int)QEACP_TEXTURE_LIGHTMAP == (int)TB_LIGHTMAP );
+QEACP_CHECK( tbnormal, (int)QEACP_TEXTURE_NORMAL == (int)TB_NORMALMAP );
+QEACP_CHECK( tbdeluxe, (int)QEACP_TEXTURE_DELUXE == (int)TB_DELUXEMAP );
+QEACP_CHECK( tbspecular, (int)QEACP_TEXTURE_SPECULAR == (int)TB_SPECULARMAP );
 
 /*
 ====================================================================
@@ -110,6 +110,11 @@ typedef struct {
 	int			size;
 	vaoUsage_t	usage;
 	unsigned	generation;		// bumped by every write, so a GPU copy knows it is stale
+
+	// RHI_SetVertexAttrib's extraOffset per attribute, for a vao whose vertex
+	// buffer this is: what glVertexAttribPointer keeps in a GL vao on top of
+	// the vao's own offsets (an MD3's frame and old frame)
+	int			attribExtra[ATTR_INDEX_COUNT];
 } eacpBuffer_t;
 
 // A static vao's GPU copy (QEacpR_GeometryDefine), by its vertex buffer slot:
@@ -131,6 +136,7 @@ typedef struct {
 	int				numIndexes;
 	int				indexSize;
 	float			lerp;
+	int				attribExtra[ATTR_INDEX_COUNT];	// the frames an MD3 vao was pointed at
 	unsigned		serial;
 	int				numVertices;
 } eacpStreamed_t;
@@ -767,6 +773,7 @@ static GLuint EacpBufferCreate( const void *data, int size, vaoUsage_t usage )
 			b->size = size > 0 ? size : 1;
 			b->usage = usage;
 			b->generation++;
+			Com_Memset( b->attribExtra, 0, sizeof( b->attribExtra ) );
 			b->data = calloc( 1, b->size );
 
 			if ( !b->data )
@@ -875,7 +882,13 @@ void RHI_SetVertexLayout( vao_t *vao )
 
 void RHI_SetVertexAttrib( int attribIndex, const vaoAttrib_t *vAtb, int extraOffset )
 {
-	// only without vertex array objects, which this backend reports
+	// The vao keeps its layout (vertexArrayObject), but RB_SurfaceVaoMdvMesh
+	// still points position, normal and tangent (and their second set) at
+	// the frames it lerps between, by extraOffset, as a GL vao would remember
+	eacpBuffer_t *b = eacp.vao ? EacpBuffer( eacp.vao->vertexesVBO ) : NULL;
+
+	if ( b && attribIndex >= 0 && attribIndex < ATTR_INDEX_COUNT )
+		b->attribExtra[attribIndex] = extraOffset;
 }
 
 void RHI_EnableVertexAttrib( int attribIndex, qboolean enable )
@@ -1033,11 +1046,16 @@ static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int f
 	qeacpVertex_t *vertices )
 {
 	qboolean enabled[ATTR_INDEX_COUNT];
+	vaoAttrib_t attribs[ATTR_INDEX_COUNT];
 	float v[4];
 	int i;
 
 	for ( i = 0; i < ATTR_INDEX_COUNT; i++ )
+	{
 		enabled[i] = EacpAttribEnabled( vao, i );
+		attribs[i] = vao->attribs[i];
+		attribs[i].offset += vb->attribExtra[i];
+	}
 
 	for ( i = 0; i < count; i++ )
 	{
@@ -1050,12 +1068,12 @@ static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int f
 
 		if ( enabled[ATTR_INDEX_POSITION] )
 		{
-			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_POSITION], vertex, v );
+			EacpReadAttrib( vb, &attribs[ATTR_INDEX_POSITION], vertex, v );
 			VectorCopy( v, out->xyz );
 
 			if ( lerp != 0.0f && enabled[ATTR_INDEX_POSITION2] )
 			{
-				EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_POSITION2], vertex, v );
+				EacpReadAttrib( vb, &attribs[ATTR_INDEX_POSITION2], vertex, v );
 				out->xyz[0] += ( v[0] - out->xyz[0] ) * lerp;
 				out->xyz[1] += ( v[1] - out->xyz[1] ) * lerp;
 				out->xyz[2] += ( v[2] - out->xyz[2] ) * lerp;
@@ -1064,29 +1082,29 @@ static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int f
 
 		if ( enabled[ATTR_INDEX_TEXCOORD] )
 		{
-			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_TEXCOORD], vertex, v );
+			EacpReadAttrib( vb, &attribs[ATTR_INDEX_TEXCOORD], vertex, v );
 			out->st0[0] = v[0];
 			out->st0[1] = v[1];
 		}
 
 		if ( enabled[ATTR_INDEX_LIGHTCOORD] )
 		{
-			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_LIGHTCOORD], vertex, v );
+			EacpReadAttrib( vb, &attribs[ATTR_INDEX_LIGHTCOORD], vertex, v );
 			out->st1[0] = v[0];
 			out->st1[1] = v[1];
 		}
 
 		if ( enabled[ATTR_INDEX_COLOR] )
-			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_COLOR], vertex, out->color );
+			EacpReadAttrib( vb, &attribs[ATTR_INDEX_COLOR], vertex, out->color );
 
 		if ( enabled[ATTR_INDEX_NORMAL] )
 		{
-			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_NORMAL], vertex, v );
+			EacpReadAttrib( vb, &attribs[ATTR_INDEX_NORMAL], vertex, v );
 			VectorCopy( v, out->normal );
 
 			if ( lerp != 0.0f && enabled[ATTR_INDEX_NORMAL2] )
 			{
-				EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_NORMAL2], vertex, v );
+				EacpReadAttrib( vb, &attribs[ATTR_INDEX_NORMAL2], vertex, v );
 				out->normal[0] += ( v[0] - out->normal[0] ) * lerp;
 				out->normal[1] += ( v[1] - out->normal[1] ) * lerp;
 				out->normal[2] += ( v[2] - out->normal[2] ) * lerp;
@@ -1094,11 +1112,11 @@ static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int f
 		}
 
 		if ( enabled[ATTR_INDEX_TANGENT] )
-			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_TANGENT], vertex, out->tangent );
+			EacpReadAttrib( vb, &attribs[ATTR_INDEX_TANGENT], vertex, out->tangent );
 
 		if ( enabled[ATTR_INDEX_LIGHTDIRECTION] )
 		{
-			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_LIGHTDIRECTION], vertex, v );
+			EacpReadAttrib( vb, &attribs[ATTR_INDEX_LIGHTDIRECTION], vertex, v );
 			VectorCopy( v, out->lightdir );
 		}
 	}
@@ -1172,9 +1190,14 @@ static unsigned int EacpStaticVao( const vao_t *vao, float lerp )
 	if ( !eacp.useStaticVaos->integer || !vb || !ib || vb->usage != VAO_USAGE_STATIC || id >= QEACP_MAX_BUFFERS )
 		return 0;
 
-	// a lerp between two frames' streams is the CPU's (no GPU vertex animation yet)
+	// a lerp between two frames' streams is the CPU's (no GPU vertex animation
+	// yet), and so is any one frame of several: an MD3's frames share a vao
 	if ( lerp != 0.0f )
 		return 0;
+
+	for ( i = 0; i < ATTR_INDEX_COUNT; i++ )
+		if ( vb->attribExtra[i] )
+			return 0;
 
 	s = &eacp.staticVaos[id];
 
@@ -1540,7 +1563,8 @@ static qboolean EacpGeometry( qeacpDraw_t *draw, int numIndexes, int firstIndex,
 	if ( s->serial && s->serial == QEacpR_StreamSerial() && s->vao == vao
 		&& s->vertexGeneration == vb->generation && s->indexGeneration == ib->generation
 		&& s->attribsEnabled == attribs && s->firstIndex == firstIndex && s->numIndexes == numIndexes
-		&& s->indexSize == indexSize && s->lerp == lerp )
+		&& s->indexSize == indexSize && s->lerp == lerp
+		&& !memcmp( s->attribExtra, vb->attribExtra, sizeof( s->attribExtra ) ) )
 	{
 		draw->reuseStream = 1;
 		draw->numVertices = s->numVertices;
@@ -1568,6 +1592,7 @@ static qboolean EacpGeometry( qeacpDraw_t *draw, int numIndexes, int firstIndex,
 	s->numIndexes = numIndexes;
 	s->indexSize = indexSize;
 	s->lerp = lerp;
+	Com_Memcpy( s->attribExtra, vb->attribExtra, sizeof( s->attribExtra ) );
 	s->numVertices = numVertices;
 
 	eacp.streamedDraws++;
