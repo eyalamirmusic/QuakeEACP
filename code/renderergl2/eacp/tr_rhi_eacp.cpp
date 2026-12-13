@@ -74,6 +74,11 @@ struct TextureSlot
     int samples = 1;
     bool needsClear = true;
     bool depthValid = false;
+
+    // 5f-B: a cube (QEacpR_TextureDefineCube), rendered into face by face; not
+    // a renderTarget in the 2D sense above, so nothing takes it for one
+    bool cube = false;
+    bool cubeDepth = false;
 };
 
 // The target passes open on: the frame target or a target texture, with the
@@ -89,6 +94,10 @@ struct BoundTarget
     bool* needsClear = nullptr;
     bool* depthValid = nullptr;
     const Texture* depthTexture = nullptr; // another target's plane, or null for its own
+
+    // 5f-B: a face of a cube (QEacpR_BindCubeFace), -1 otherwise. Draws into
+    // a face have clip y negated (the C half) and the front face reversed.
+    int slice = -1;
 };
 
 struct ProgramVariant
@@ -193,6 +202,14 @@ struct Backend
     std::unordered_map<unsigned int, bool> glQueryRecorded;
     unsigned int pendingQuery = 0;
     bool queryOpen = false;
+
+    // 5f-B: cube targets. The face draws go into (QEacpR_BindCubeFace, -1 for
+    // none: boundColor is then the cube); a black cube for a lightall draw
+    // whose cube went away; the face copies' pipelines (QEacpR_CopyToCubeFace),
+    // by target signature, bit 4 for a cube with depth.
+    int boundFace = -1;
+    std::unique_ptr<Texture> blackCube;
+    std::unordered_map<int, std::unique_ptr<RenderPipeline>> faceCopyPipelines;
 };
 
 Backend backend;
@@ -221,7 +238,8 @@ int variantBitsFor(int program, int variant)
     switch (program)
     {
         case QEACP_PROGRAM_GENERIC: return variant & 0x3f;
-        case QEACP_PROGRAM_LIGHTALL: return variant & 0x7fff;
+        // 5f-B: 17 bits with CUBEMAP (0x8000) and BOXPARALLAX (0x10000)
+        case QEACP_PROGRAM_LIGHTALL: return variant & 0x1ffff;
         case QEACP_PROGRAM_SHADOWMASK:
             return variant
                    & (QEACP_SHADOWMASK_FILTER | QEACP_SHADOWMASK_FILTER2 | QEACP_SHADOWMASK_CASCADE);
@@ -385,7 +403,8 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw, int targetSignature)
     // bits 0-18: GLS_*; 20-22 program; 23-24 sampling; 25-26 cull; 27 polygon
     // offset; 28-31 colour mask; 32-47 the program's variant bits (16: 5c's
     // animation variants take lightall to 13); 48-51 the target (format,
-    // sample count); 52-55 the program's high bits. 56-63 are free.
+    // sample count); 52-55 the program's high bits; 62-63 5f-B's (below).
+    // 56-61 are free.
     static_assert(QEACP_PROGRAM_COUNT <= (1 << 7), "program does not fit bits 20-22 + 52-55");
     std::uint64_t key = bits;
     key |= (std::uint64_t) (draw.program & 0x7) << 20;
@@ -396,13 +415,21 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw, int targetSignature)
     key |= (std::uint64_t) (draw.polygonOffset ? 1 : 0) << 27;
     key |= (std::uint64_t) (draw.colorMask & 0xf) << 28;
     key |= (std::uint64_t) (variantBitsFor(draw.program, draw.variant) & 0xffff) << 32;
+
+    // 5f-B, from the top down: bit 63 a cube face target (the front face
+    // reversed, pipelineFor), bit 62 a variant's 17th bit (lightall's
+    // BOXPARALLAX)
+    key |= (std::uint64_t) ((variantBitsFor(draw.program, draw.variant) >> 16) & 0x1) << 62;
     return key;
 }
+
+// 5f-B: the key's bit 63, for a pipeline drawing into a cube face
+constexpr std::uint64_t faceKeyBit = std::uint64_t {1} << 63;
 
 const RenderPipeline*
     pipelineFor(const qeacpDraw_t& draw, ProgramVariant& variant, const BoundTarget& target)
 {
-    const auto key = pipelineKey(draw, target.signature);
+    const auto key = pipelineKey(draw, target.signature) | (target.slice >= 0 ? faceKeyBit : 0);
     auto found = backend.pipelines.find(key);
 
     if (found != backend.pipelines.end())
@@ -455,7 +482,10 @@ const RenderPipeline*
         default: descriptor.cullMode = CullMode::None; break;
     }
 
-    descriptor.frontFace = Winding::CounterClockwise;
+    // 5f-B: a cube face is drawn with clip y negated (QEacpR_BindCubeFace), which
+    // reverses every triangle's winding; reversing the front face with it
+    // keeps GL's culling and gl_FrontFacing
+    descriptor.frontFace = target.slice >= 0 ? Winding::Clockwise : Winding::CounterClockwise;
 
     auto pipeline = std::make_unique<RenderPipeline>(Device::shared(), descriptor);
 
@@ -553,6 +583,29 @@ TextureSlot* targetSlot(unsigned int id)
 bool boundTarget(BoundTarget& out)
 {
     out = BoundTarget {};
+
+    // 5f-B: a face of a cube target, with the face's own depth plane
+    if (backend.boundFace >= 0)
+    {
+        if (backend.boundColor >= backend.textures.size())
+            return false;
+
+        auto& cube = backend.textures[backend.boundColor];
+
+        if (!cube.texture || !cube.cube || !cube.cubeDepth)
+            return false;
+
+        out.texture = cube.texture.get();
+        out.width = cube.texture->width();
+        out.height = cube.texture->height();
+        out.format = pixelFormatFor(textureFormatOf(cube.format));
+        out.samples = 1;
+        out.signature = targetSignature(cube.format, 1);
+        out.needsClear = &cube.needsClear;
+        out.depthValid = &cube.depthValid;
+        out.slice = backend.boundFace;
+        return true;
+    }
 
     if (backend.boundColor == 0)
     {
@@ -733,7 +786,23 @@ bool beginPass(bool clearColor, const float* color, bool clearDepth)
 
     descriptor.occlusionQueries = queries;
 
-    backend.pass.reset(new RenderPass(backend.frame->beginPass(*target.texture, descriptor)));
+    if (target.slice >= 0)
+    {
+        // 5f-B: one face of a cube, its depth plane at the same face
+        auto face = ColorTarget {};
+        face.texture = target.texture;
+        face.clear = descriptor.clear;
+        face.clearColor = descriptor.clearColor;
+        face.slice = target.slice;
+
+        backend.pass.reset(new RenderPass(
+            backend.frame->beginMultiTargetPass(std::span<const ColorTarget>(&face, 1), descriptor)));
+    }
+    else
+    {
+        backend.pass.reset(new RenderPass(backend.frame->beginPass(*target.texture, descriptor)));
+    }
+
     *target.depthValid = true;
 
     if (queries)
@@ -861,10 +930,41 @@ void bindAnimation(Program& program,
 
 Texture& textureFor(unsigned int id)
 {
-    if (id < backend.textures.size() && backend.textures[id].texture)
+    if (id < backend.textures.size() && backend.textures[id].texture && !backend.textures[id].cube)
         return *backend.textures[id].texture;
 
     return *backend.white;
+}
+
+// 5f-B: a cube texture by id, or a black cube (which adds nothing where a
+// cube is added) when it is not one
+Texture& cubeFor(unsigned int id)
+{
+    if (id < backend.textures.size() && backend.textures[id].texture && backend.textures[id].cube)
+        return *backend.textures[id].texture;
+
+    if (!backend.blackCube)
+    {
+        auto descriptor = TextureDescriptor {};
+        descriptor.width = 1;
+        descriptor.height = 1;
+        descriptor.format = TextureFormat::RGBA8Unorm;
+        descriptor.cube = true;
+
+        const std::uint8_t black[6 * 4] = {};
+        backend.blackCube = std::make_unique<Texture>(Device::shared(), descriptor, black);
+    }
+
+    return *backend.blackCube;
+}
+
+// 5f-B: back to a binding saved before a detour through another target
+void rebindTarget(unsigned int color, unsigned int depth, int face)
+{
+    if (face >= 0)
+        QEacpR_BindCubeFace(color, face);
+    else
+        QEacpR_BindTarget(color, depth);
 }
 
 /*
@@ -1156,6 +1256,9 @@ extern "C" void QEacpR_Shutdown(void)
     backend.glQueries.clear();
     backend.glQueryRecorded.clear();
     backend.pendingQuery = 0;
+
+    // 5f-B
+    backend.boundFace = -1;
 }
 
 extern "C" const char* QEacpR_DeviceName(void)
@@ -1293,12 +1396,172 @@ extern "C" void QEacpR_BindTarget(unsigned int color, unsigned int depth)
     if (depth == color)
         depth = 0;
 
-    if (color == backend.boundColor && depth == backend.boundDepth)
+    if (color == backend.boundColor && depth == backend.boundDepth && backend.boundFace < 0)
         return;
 
     endPass();
     backend.boundColor = color;
     backend.boundDepth = depth;
+    backend.boundFace = -1;
+}
+
+/*
+-----------------------------------------------------------------------------
+Cube targets (5f-B)
+-----------------------------------------------------------------------------
+*/
+
+extern "C" void
+    QEacpR_TextureDefineCube(unsigned int id, int size, int levels, int format, int depth)
+{
+    if (id == 0 || size < 1)
+        return;
+
+    if (id >= backend.textures.size())
+        backend.textures.resize(id + 64);
+
+    if (id == backend.boundColor || id == backend.boundDepth)
+        endPass();
+
+    auto descriptor = TextureDescriptor {};
+    descriptor.width = size;
+    descriptor.height = size;
+    descriptor.format = textureFormatOf(format);
+    descriptor.cube = true;
+    descriptor.renderTarget = true;
+    descriptor.depth = depth != 0;
+    descriptor.mipLevels = levels > 1 ? levels : 0;
+
+    auto& slot = backend.textures[id];
+    slot = TextureSlot {};
+    slot.format = format;
+    slot.cube = true;
+    slot.cubeDepth = depth != 0;
+    slot.levels = levels > 1 ? levels : 1;
+
+    // every level is the GPU's: the faces' passes and generateMipmaps
+    if (levels > 1)
+        slot.texture = std::make_unique<Texture>(
+            Device::shared(), descriptor, std::span<const TextureSubresource> {});
+    else
+        slot.texture = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
+
+    if (!slot.texture->isValid() || !slot.texture->isCube() || !slot.texture->isRenderTarget())
+        slot = TextureSlot {};
+}
+
+extern "C" void QEacpR_BindCubeFace(unsigned int cube, int face)
+{
+    if (cube == backend.boundColor && backend.boundDepth == 0 && face == backend.boundFace)
+        return;
+
+    endPass();
+    backend.boundColor = cube;
+    backend.boundDepth = 0;
+    backend.boundFace = face >= 0 && face < 6 ? face : 0;
+
+    // a face's plane is another face's: what the last pass left is not it
+    if (cube < backend.textures.size())
+        backend.textures[cube].depthValid = false;
+}
+
+extern "C" void
+    QEacpR_CopyToCubeFace(unsigned int cube, int face, int x, int y, int width, int height)
+{
+    if (!backend.frame || face < 0 || face > 5 || width <= 0 || height <= 0)
+        return;
+
+    if (cube >= backend.textures.size() || !backend.textures[cube].texture
+        || !backend.textures[cube].cube)
+        return;
+
+    auto& slot = backend.textures[cube];
+    BoundTarget source;
+
+    // the source is the bound target, a 2D one, sampled as QEacpR_BlitTarget
+    // samples its source
+    if (!boundTarget(source) || source.slice >= 0 || source.texture == slot.texture.get())
+        return;
+
+    if (!backend.copyPrograms[0])
+        backend.copyPrograms[0] = std::make_unique<CopyProgram>(false);
+
+    if (!backend.copyLibraries[0])
+        backend.copyLibraries[0].emplace(Device::shared(), backend.copyPrograms[0]->source());
+
+    const int signature = targetSignature(slot.format, 1);
+    auto& pipeline = backend.faceCopyPipelines[signature | (slot.cubeDepth ? 0x10 : 0)];
+
+    if (!pipeline)
+    {
+        auto descriptor = RenderPipelineDescriptor {};
+        descriptor.library = &*backend.copyLibraries[0];
+        descriptor.vertexLayout = backend.copyPrograms[0]->vertexLayout();
+        descriptor.colorFormat = pixelFormatFor(textureFormatOf(slot.format));
+        descriptor.sampleCount = 1;
+        descriptor.depth = slot.cubeDepth;
+        descriptor.depthCompare = CompareFunction::Always;
+        descriptor.depthWrite = false;
+
+        pipeline = std::make_unique<RenderPipeline>(Device::shared(), descriptor);
+
+        if (!pipeline->isValid())
+        {
+            pipeline.reset();
+            return;
+        }
+    }
+
+    endPass();
+
+    // The face's texel row 0 is GL's bottom row of the box (glCopyTexSubImage2D
+    // copies rows upwards) and the top of a pass into it, clip y +1; the box in
+    // the source's eacp coordinates, whose t = 0 is GL's top row.
+    const float size = (float) slot.texture->width();
+    const float sw = (float) source.width;
+    const float sh = (float) source.height;
+
+    const float x0 = -1.f;
+    const float x1 = -1.f + 2.f * width / size;
+    const float y0 = 1.f;
+    const float y1 = 1.f - 2.f * height / size;
+
+    const float s0 = x / sw;
+    const float s1 = (x + width) / sw;
+    const float t0 = 1.f - y / sh;
+    const float t1 = 1.f - (y + height) / sh;
+
+    const BlitVertex quad[6] = {
+        {{x0, y0}, {s0, t0}},
+        {{x1, y0}, {s1, t0}},
+        {{x1, y1}, {s1, t1}},
+        {{x0, y0}, {s0, t0}},
+        {{x1, y1}, {s1, t1}},
+        {{x0, y1}, {s0, t1}},
+    };
+
+    auto target = ColorTarget {};
+    target.texture = slot.texture.get();
+    target.clear = false;
+    target.slice = face;
+
+    auto descriptor = RenderPassDescriptor {};
+    descriptor.label = "renderergl2 cube face copy";
+
+    auto pass = backend.frame->beginMultiTargetPass(std::span<const ColorTarget>(&target, 1),
+                                                    descriptor);
+
+    auto& program = *backend.copyPrograms[0];
+    program.image = *source.texture;
+
+    pass.setViewport(Graphics::Rect {0.f, 0.f, size, size}, 0.f, 1.f);
+    pass.setPipeline(*pipeline);
+    pass.setVertexBuffer(backend.vertexStream->write(quad, sizeof(quad)));
+    program.bindTextures(pass);
+    pass.draw(6);
+    pass.end();
+
+    slot.needsClear = false;
 }
 
 extern "C" void QEacpR_BlitTarget(unsigned int src,
@@ -1407,6 +1670,7 @@ extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsign
 
     const unsigned int wasColor = backend.boundColor;
     const unsigned int wasDepth = backend.boundDepth;
+    const int wasFace = backend.boundFace; // 5f-B
 
     const Texture* source = nullptr;
 
@@ -1421,7 +1685,7 @@ extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsign
 
     if (!source || !source->hasSampleableDepth() || !boundTarget(target))
     {
-        QEacpR_BindTarget(wasColor, wasDepth);
+        rebindTarget(wasColor, wasDepth, wasFace);
         return;
     }
 
@@ -1431,7 +1695,7 @@ extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsign
 
     if (source == written || source->width() != target.width || source->height() != target.height)
     {
-        QEacpR_BindTarget(wasColor, wasDepth);
+        rebindTarget(wasColor, wasDepth, wasFace);
         return;
     }
 
@@ -1470,7 +1734,7 @@ extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsign
 
     if (!pipeline || !beginPass(false, nullptr, true))
     {
-        QEacpR_BindTarget(wasColor, wasDepth);
+        rebindTarget(wasColor, wasDepth, wasFace);
         return;
     }
 
@@ -1498,7 +1762,7 @@ extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsign
     applyViewport();
     applyScissor();
 
-    QEacpR_BindTarget(wasColor, wasDepth);
+    rebindTarget(wasColor, wasDepth, wasFace);
 }
 
 extern "C" void QEacpR_GenerateMipmaps(unsigned int id)
@@ -1749,6 +2013,20 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
                 program.shadowMask = mask;
             }
 
+            // 5f-B: the environment cube where the variant reads it, a black one
+            // elsewhere (bound as the other unread members are)
+            {
+                const bool reads = (draw->variant & QEACP_LIGHTALL_CUBEMAP) != 0;
+                auto& cube = cubeFor(reads ? draw->cubeTexture : 0);
+
+                // not the cube this draws into
+                if (&cube == target.texture)
+                    return;
+
+                program.cubeMap = cube;
+                program.cubeMapInfo = asFloat4(draw->cubeMapInfo);
+            }
+
             bindAnimation(
                 program, *draw, geometry, QEACP_LIGHTALL_VERTEXANIM, QEACP_LIGHTALL_BONEANIM);
             break;
@@ -1965,7 +2243,8 @@ extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba
 {
     BoundTarget target;
 
-    if (!backend.frame || width <= 0 || height <= 0 || !boundTarget(target))
+    // 5f-B: not a cube face (exportCubemaps): Texture::read takes no slice
+    if (!backend.frame || width <= 0 || height <= 0 || !boundTarget(target) || target.slice >= 0)
         return 0;
 
     if (x < 0 || y < 0 || x + width > target.width || y + height > target.height)
@@ -2127,7 +2406,10 @@ extern "C" int QEacpR_TestDepths(int count, const int* xy, const float* depths, 
     // a multisampled plane counting samples as GL's resolved read would not)
     BoundTarget target;
 
-    if (count <= 0 || !backend.frame || !boundTarget(target) || !*target.depthValid)
+    // 5f-B: not into a cube face (a flare in a cubemap view): the engine reads
+    // the depth back instead, which answers "visible"
+    if (count <= 0 || !backend.frame || !boundTarget(target) || !*target.depthValid
+        || target.slice >= 0)
         return 0;
 
     if (!Device::shared().supportsOcclusionQueries())

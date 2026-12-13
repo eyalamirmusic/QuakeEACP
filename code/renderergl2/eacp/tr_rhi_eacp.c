@@ -123,6 +123,11 @@ typedef struct {
 								// made with sampleableDepth
 	byte		*shadow;		// a small texture's level 0 as last uploaded, for when it
 	int			shadowBytes;	// becomes a target and is made again (the 1x1 levels images)
+
+	// 5f-B: a cube (cube above) is a cube target (QEacpR_TextureDefineCube),
+	// made at its first use: an FBO drawing into a face (with a depth plane
+	// per face) or a face copy (without)
+	qboolean	cubeDepth;
 } eacpTexture_t;
 
 // An FBO (5d): what tr_fbo.c attached to it, by FBO_t::frameBuffer
@@ -130,6 +135,11 @@ typedef struct {
 	GLuint		color;			// texture slot of colour attachment 0 (an image or a renderbuffer)
 	GLuint		depthImage;		// the depth image attached, 0 for none
 	qboolean	depthBuffer;	// a depth renderbuffer: the colour target's own plane
+
+	// 5f-B: colour attachment 0 is face `face` of the cube `color`
+	// (tr.renderCubeFbo), drawn into with the face's own depth plane
+	qboolean	cubeFace;
+	int			face;
 } eacpFbo_t;
 
 typedef struct {
@@ -254,6 +264,15 @@ static struct {
 	int				greyscaleDraws;
 	int				depthBlits;			// texturecolor reading a depth image (tr.hdrDepthImage's copy)
 	int				queriesRecorded;
+
+	// 5f-B: cube maps and r_dlightMode 2's shadow cubes
+	GLuint			boundCubes[QEACP_MAX_TMUS];	// RHI_BindTexture of GL_TEXTURE_CUBE_MAP: a unit's
+												// cube binding, beside its 2D one, as GL keeps both
+	int				boundFace;			// the cube face draws go into (QEacpR_BindCubeFace), -1 for none
+	int				cubeFaceDraws;
+	int				cubeMapDraws;		// lightall draws reading a cube
+	int				cubeFaceCopies;		// RB_CapShadowMap's copies into the shadow cubes
+	qboolean		warnedCubeUpload;
 } eacp;
 
 /*
@@ -306,12 +325,11 @@ void RHI_InitCapabilities( void )
 	glRefConfig.vaoCacheGlIndexSize = sizeof( unsigned int );
 	glRefConfig.memInfo = MI_NONE;
 
-	// What needs more than the FBOs stays off until its step: cubemaps (5f).
-	// Latched; forced here, before the images and programs it would ask for
-	// are made. Sun shadows are drawn since 5e (a q3gl2_sun, or r_forceSun):
-	// the cascades by the depth prepass's programs, the mask by shadowmask,
-	// the light by lightall.
-	ri.Cvar_Set( "r_cubeMapping", "0" );
+	// Nothing is forced off any more (5f). Sun shadows are drawn since 5e (a
+	// q3gl2_sun, or r_forceSun): the cascades by the depth prepass's programs,
+	// the mask by shadowmask, the light by lightall.
+	// 5f-B: cubemaps are drawn (r_cubeMapping 1 and 2): captured into cube
+	// targets face by face (QEacpR_BindCubeFace), read by lightall.
 
 	// 5f-A: SSAO (r_ssao) and the sun mask's depth blur (r_shadowBlur), with
 	// the depthBlur programs they share; projected shadows (r_shadows 4, which
@@ -341,17 +359,18 @@ void RHI_InitCapabilities( void )
 	ri.Cvar_SetDescription( eacp.gpuAnimation, "Animate MD3 frames and skin IQM models on the GPU (1) or on the CPU (0) (eacp backend)" );
 	glRefConfig.glslMaxAnimatedBones = eacp.gpuAnimation->integer ? QEACP_MAX_BONES : 0;
 
-	// r_dlightMode 2's shadowed dlights render cube shadow maps, which need
-	// cube render targets (5e/5f, plan.md G31): until then it is mode 1
-	if ( r_dlightMode->integer >= 2 )
-	{
-		// the cvar is latched, so Cvar_Set would only take at the next restart;
-		// the renderer reads integer, and the setting itself is left alone
-		ri.Printf( PRINT_WARNING, "eacp: r_dlightMode %d needs cube shadow maps, which this backend does not draw yet; using 1\n",
-			r_dlightMode->integer );
-		r_dlightMode->integer = 1;
-		r_dlightMode->value = 1.0f;
-	}
+	// 5f-B: r_dlightMode 2 is drawn as GL draws it (plan.md G31): before the
+	// main view, six VPF_SHADOWMAP views per dlight, each copied into a face
+	// of the dlight's shadow cube (RB_CapShadowMap: QEacpR_CopyToCubeFace).
+	// Those views also carry VPF_DEPTHSHADOW, so RB_DrawSurfs draws only
+	// their depth prepass (the generic programs, colour mask none) and never
+	// reaches shadowfill (RB_RenderShadowmap); and lightall's USE_SHADOWMAP,
+	// which GL defines on every lightall then, reads a 2D map that only the
+	// sun's variants (SHADOWMAP_MODULATE) use. So nothing reads the cubes,
+	// and the picture is r_dlightMode 1's, as on GL. No latch any more.
+
+	// 5f-B: no cube face bound yet
+	eacp.boundFace = -1;
 }
 
 // GLimp_EndFrame: one frame fewer to log
@@ -371,7 +390,10 @@ void RHI_SetDefaultState( void )
 	int i;
 
 	for ( i = 0; i < QEACP_MAX_TMUS; i++ )
+	{
 		eacp.boundTextures[i] = 0;
+		eacp.boundCubes[i] = 0;
+	}
 
 	GL_TextureMode( r_textureMode->string );
 
@@ -436,6 +458,8 @@ void RHI_PrintMemInfo( void )
 		"%d occlusion queries recorded (5f-A)\n",
 		eacp.ssaoDraws, eacp.depthBlurDraws, eacp.depthBlits, eacp.pshadowDraws, eacp.bokehDraws, eacp.greyscaleDraws,
 		eacp.queriesRecorded );
+	ri.Printf( PRINT_ALL, "eacp: %d draws into cube faces, %d lightall draws reading a cubemap, %d copies into "
+		"shadow cube faces (5f-B)\n", eacp.cubeFaceDraws, eacp.cubeMapDraws, eacp.cubeFaceCopies );
 }
 
 /*
@@ -598,8 +622,12 @@ void RHI_DeleteTexture( GLuint *texture )
 	}
 
 	for ( i = 0; i < QEACP_MAX_TMUS; i++ )
+	{
 		if ( eacp.boundTextures[i] == *texture )
 			eacp.boundTextures[i] = 0;
+		if ( eacp.boundCubes[i] == *texture )
+			eacp.boundCubes[i] = 0;
+	}
 
 	*texture = 0;
 }
@@ -608,7 +636,8 @@ void RHI_DeleteTexture( GLuint *texture )
 // render target once it is one; a depth image has none of its own
 static void EacpTextureEnsure( GLuint texture, eacpTexture_t *t )
 {
-	if ( t->defined || t->depthImage || t->width <= 0 || t->height <= 0 )
+	// a cube is made by EacpCubeEnsure (5f-B)
+	if ( t->defined || t->depthImage || t->cube || t->width <= 0 || t->height <= 0 )
 		return;
 
 	if ( t->renderTarget )
@@ -989,16 +1018,67 @@ static qboolean EacpTextureTarget( eacpTexture_t *t, GLenum target )
 	if ( target == GL_TEXTURE_2D )
 		return qtrue;
 
-	// cube maps (r_cubeMapping, the FBO-only cubemap passes) are 5b's
-	t->cube = qtrue;
+	// 5f-B: a cube's faces (r_cubeMapping's cubes, r_dlightMode 2's shadow
+	// cubes), allocated level by level like a 2D image's chain; the eacp
+	// texture is made at its first use (EacpCubeEnsure)
+	if ( target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z )
+	{
+		t->cube = qtrue;
+		return qtrue;
+	}
 
 	if ( !eacp.warnedCube )
 	{
-		ri.Printf( PRINT_DEVELOPER, "eacp: cube map textures are not supported yet\n" );
+		ri.Printf( PRINT_DEVELOPER, "eacp: texture target 0x%x is not supported\n", target );
 		eacp.warnedCube = qtrue;
 	}
 
 	return qfalse;
+}
+
+/*
+** EacpCubeEnsure
+**
+** 5f-B: cube texture `texture` as an eacp cube target, with a depth plane per
+** face when `depth` (an FBO draws into its faces), made again if it was made
+** without one. Square faces only, as GL's. Returns the id, 0 if it is not a
+** cube.
+*/
+static GLuint EacpCubeEnsure( GLuint texture, qboolean depth )
+{
+	eacpTexture_t *t = EacpTexture( texture );
+
+	if ( !t || !t->cube || t->depthImage || t->width <= 0 || t->width != t->height )
+		return 0;
+
+	if ( depth && !t->cubeDepth )
+	{
+		t->cubeDepth = qtrue;
+		t->defined = qfalse;
+	}
+
+	if ( !t->defined )
+	{
+		QEacpR_TextureDefineCube( texture, t->width, t->levels, t->format, t->cubeDepth );
+		t->defined = qtrue;
+	}
+
+	return texture;
+}
+
+// 5f-B: ROUGHNESS_MIPS, as GLSL_GetShaderHeader defines it from r_cubemapSize
+static float EacpRoughnessMips( void )
+{
+	int size = r_cubemapSize->integer;
+	int mips = 0;
+
+	while ( size > 0 )
+	{
+		size >>= 1;
+		mips++;
+	}
+
+	return (float)MAX( 1, mips - 2 );
 }
 
 void RHI_TextureImage2D( GLuint texture, GLenum target, int level, GLint internalFormat,
@@ -1049,6 +1129,19 @@ void RHI_TextureSubImage2D( GLuint texture, GLenum target, int level, int x, int
 	if ( !t || !data || width <= 0 || height <= 0 || !EacpTextureTarget( t, target ) )
 		return;
 
+	// 5f-B: cubes are filled on the GPU (views, face copies, mips); a cube
+	// with pixels is a DDS from cubemaps/ (R_LoadCubemaps), which is
+	// compressed (RHI_CompressedTextureSubImage2D) on every map we have
+	if ( t->cube )
+	{
+		if ( !eacp.warnedCubeUpload )
+		{
+			ri.Printf( PRINT_WARNING, "eacp: uploading pixels into a cube map is not supported\n" );
+			eacp.warnedCubeUpload = qtrue;
+		}
+		return;
+	}
+
 	EacpTextureEnsure( texture, t );
 
 	if ( !t->defined || level >= t->levels )
@@ -1092,9 +1185,13 @@ void RHI_GenerateMipmaps( GLuint texture, GLenum target )
 {
 	eacpTexture_t *t = EacpTexture( texture );
 
-	// with FBOs (5d) the engine uploads level 0 and asks for the rest; a cube
-	// map's (r_cubeMapping, 5f) is not a texture here yet
-	if ( !t || target != GL_TEXTURE_2D || t->cube || !t->defined || t->levels < 2 )
+	// with FBOs (5d) the engine uploads level 0 and asks for the rest; 5f-B: a
+	// cube's after each face's view (RB_DrawSurfs into tr.renderCubeFbo), every
+	// face's chain from its own level 0
+	if ( !t || !t->defined || t->levels < 2 )
+		return;
+
+	if ( ( target == GL_TEXTURE_CUBE_MAP ) != ( t->cube != qfalse ) )
 		return;
 
 	QEacpR_GenerateMipmaps( texture );
@@ -1112,7 +1209,27 @@ void RHI_CopyFramebufferToTexture( GLuint texture, GLenum target, int level,
 	eacpTexture_t *t = EacpTexture( texture );
 	GLuint plane;
 
+	// 5f-B: a third, r_dlightMode 2's RB_CapShadowMap: the colour of the
+	// bound framebuffer's box (where the dlight's VPF_SHADOWMAP view was just
+	// drawn) into a face of the dlight's shadow cube
+	if ( t && t->cube && target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z )
+	{
+		if ( level != 0 || dstX || dstY || width != t->width || height != t->height || eacp.boundFace >= 0 )
+			return;
+
+		if ( !EacpCubeEnsure( texture, qfalse ) )
+			return;
+
+		QEacpR_CopyToCubeFace( texture, target - GL_TEXTURE_CUBE_MAP_POSITIVE_X, srcX, srcY, width, height );
+		eacp.cubeFaceCopies++;
+		return;
+	}
+
 	if ( !t || !t->depthImage || target != GL_TEXTURE_2D || level != 0 || !EacpViewDepthIsRead() )
+		return;
+
+	// not out of a cube face (5f-B: a cubemap view's prepass, under SSAO)
+	if ( eacp.boundFace >= 0 )
 		return;
 
 	if ( dstX || dstY || srcX || srcY || width != t->width || height != t->height )
@@ -1166,7 +1283,22 @@ void RHI_SetTextureCompare( GLuint texture, GLenum target )
 
 int RHI_BindTexture( int tmu, GLenum target, GLuint texture )
 {
-	if ( tmu < 0 || tmu >= QEACP_MAX_TMUS || eacp.boundTextures[tmu] == texture )
+	if ( tmu < 0 || tmu >= QEACP_MAX_TMUS )
+		return 0;
+
+	// 5f-B: a unit's cube binding is GL's other binding point, beside its 2D
+	// one (TB_CUBEMAP is TB_SHADOWMAP4, and r_dlightMode 2 binds the dlight's
+	// shadow cube on the sun's TB_SHADOWMAP): neither replaces the other
+	if ( target == GL_TEXTURE_CUBE_MAP )
+	{
+		if ( eacp.boundCubes[tmu] == texture )
+			return 0;
+
+		eacp.boundCubes[tmu] = texture;
+		return 1;
+	}
+
+	if ( eacp.boundTextures[tmu] == texture )
 		return 0;
 
 	eacp.boundTextures[tmu] = texture;
@@ -1178,7 +1310,10 @@ void RHI_BindNullTextures( void )
 	int i;
 
 	for ( i = 0; i < QEACP_MAX_TMUS; i++ )
+	{
 		eacp.boundTextures[i] = 0;
+		eacp.boundCubes[i] = 0;
+	}
 }
 
 /*
@@ -2294,6 +2429,31 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 		EacpCopy4( draw->specularScale, EacpUniform( sp, UNIFORM_SPECULARSCALE ), 4, 0.0f );
 		EacpCopy4( draw->enableTextures, EacpUniform( sp, UNIFORM_ENABLETEXTURES ), 4, 0.0f );
 
+		// 5f-B: the environment cube (USE_CUBEMAP, which GL defines on every lit,
+		// not fast-light lightall while r_cubeMapping is on). Its term is the
+		// cube times u_EnableTextures.w, which RB_IterateStagesGeneric sets for
+		// a surface with a cubemap outside the cubemap views (VPF_NOCUBEMAPS) and
+		// ForwardDlight zeroes: a draw without it, or with no cube on
+		// TB_CUBEMAP, adds nothing, and is the variant without the bit.
+		if ( r_cubeMapping->integer && !( draw->variant & QEACP_LIGHTALL_FASTLIGHT ) && draw->enableTextures[3] != 0.0f )
+		{
+			const GLuint cube = eacp.boundCubes[TB_CUBEMAP];
+			const eacpTexture_t *c = EacpTexture( cube );
+
+			if ( c && c->cube && c->defined )
+			{
+				draw->variant |= QEACP_LIGHTALL_CUBEMAP;
+
+				if ( r_cubeMapping->integer == 2 )
+					draw->variant |= QEACP_LIGHTALL_BOXPARALLAX;
+
+				draw->cubeTexture = cube;
+				EacpCopy4( draw->cubeMapInfo, EacpUniform( sp, UNIFORM_CUBEMAPINFO ), 4, 0.0f );
+				draw->lightInfo[2] = EacpRoughnessMips();
+				eacp.cubeMapDraws++;
+			}
+		}
+
 		draw->textures[QEACP_TEXTURE_LIGHTMAP] = eacp.boundTextures[TB_LIGHTMAP];
 		draw->textures[QEACP_TEXTURE_NORMAL] = eacp.boundTextures[TB_NORMALMAP];
 		draw->textures[QEACP_TEXTURE_DELUXE] = eacp.boundTextures[TB_DELUXEMAP];
@@ -2537,6 +2697,18 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 
 	for ( k = 0; k < 4; k++ )
 		draw.mvp[k * 4 + 2] = 0.5f * ( draw.mvp[k * 4 + 2] + draw.mvp[k * 4 + 3] );
+
+	// 5f-B: into a cube face, clip y negated (the matrix's second row). GL
+	// puts a face's texel row 0 at the viewport's bottom, eacp at its top, and
+	// a cube is sampled by texel rows; the winding this reverses, the
+	// pipeline reverses back (its front face, key bit 63).
+	if ( eacp.boundFace >= 0 )
+	{
+		for ( k = 0; k < 4; k++ )
+			draw.mvp[k * 4 + 1] = -draw.mvp[k * 4 + 1];
+
+		eacp.cubeFaceDraws++;
+	}
 
 	// 5e: a depth-fill draw of the sun's cascades, clamped as GL's depth clamp
 	// would (the prepass draws with the generic programs only: lightall stages
@@ -2886,9 +3058,20 @@ void RHI_FramebufferAttachImage( FBO_t *fbo, image_t *image, GLenum attachment, 
 		return;
 	}
 
-	// a cube face (r_cubeMapping's tr.renderCubeFbo, 5f) is not a target yet
-	if ( index == 0 && !( image->flags & IMGFLAG_CUBEMAP ) )
-		f->color = image->texnum;
+	if ( index != 0 )
+		return;
+
+	f->color = image->texnum;
+
+	// 5f-B: a cube face (r_cubeMapping's tr.renderCubeFbo, re-attached for
+	// each face's view by RB_BeginDrawingView and RB_ExportCubemaps), drawn
+	// into with the face's own depth plane (the FBO's depth renderbuffer)
+	f->cubeFace = ( image->flags & IMGFLAG_CUBEMAP ) ? qtrue : qfalse;
+	f->face = (int)cubemapside;
+
+	// GL draws into what is attached now, the FBO being bound or not
+	if ( f->cubeFace && glState.currentFBO == fbo )
+		RHI_BindFramebuffer( fbo );
 }
 
 // QEacpR_BindTarget, remembered (5e: the depth copy reads the bound
@@ -2897,12 +3080,31 @@ static void EacpBindTarget( GLuint color, GLuint depth )
 {
 	eacp.boundColor = color;
 	eacp.boundDepth = depth;
+	eacp.boundFace = -1;
 	QEacpR_BindTarget( color, depth );
 }
 
 void RHI_BindFramebuffer( FBO_t *fbo )
 {
+	eacpFbo_t *f = fbo ? EacpFbo( fbo ) : NULL;
 	GLuint color, depth;
+
+	// 5f-B: a face of a cube, with a depth plane per face
+	if ( f && f->cubeFace )
+	{
+		if ( EacpCubeEnsure( f->color, qtrue ) )
+		{
+			eacp.boundColor = f->color;
+			eacp.boundDepth = 0;
+			eacp.boundFace = f->face;
+			QEacpR_BindCubeFace( f->color, f->face );
+		}
+		else
+		{
+			EacpBindTarget( 0, 0 );
+		}
+		return;
+	}
 
 	if ( fbo && EacpFboTarget( fbo, &color, &depth ) )
 		EacpBindTarget( color, depth );

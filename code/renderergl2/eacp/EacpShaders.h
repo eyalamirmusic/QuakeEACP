@@ -33,6 +33,8 @@
 //     (EacpShaderAnimation.h), the EDSL having one per-vertex stream and no
 //     uniform arrays; the *_VERTEXANIM / *_BONEANIM variant bits switch them.
 //   - Not here yet: the sun's shadow map, parallax and cube maps (5e/5f).
+//     (5e added the sun's mask and 5f-B the cube maps to lightall; parallax
+//     is still drawn without.)
 
 #include "EacpShaderAnimation.h"
 #include "EacpShaderStages.h"
@@ -216,6 +218,7 @@ struct LightAllProgram final : ShaderProgram
         deluxeMap.sampling = lightmapSampling();
         specularMap.sampling = samplingFor(sampling);
         shadowMask.sampling = lightmapSampling(); // linear, clamped: the same configuration
+        cubeMap.sampling = lightmapSampling();    // 5f-B: the cubes are clamped, trilinear
         compile();
     }
 
@@ -467,6 +470,50 @@ struct LightAllProgram final : ShaderProgram
 
         auto result = lightColor * reflectance * (attenuation * NL) + ambientColor * diffuseRgb;
 
+        // 5f-B: the environment cube (USE_CUBEMAP), as lightall_fp: the
+        // reflection of the view direction about N, moved by the cube's
+        // parallax (cubeMapInfo: the cube's origin from the view's, and the
+        // view direction, over its radius), read at ROUGHNESS_MIPS * roughness
+        // and weighted by EnvironmentBRDF. With BOXPARALLAX (r_cubeMapping 2,
+        // hitCube) the ray is cut by the cube's box and misses read black.
+        if (has(QEACP_LIGHTALL_CUBEMAP))
+        {
+            auto NE = clamp(dot(N, E), 0.f, 1.f);
+
+            auto brdf = 1.f - max(roughness, NE);
+            brdf = brdf * brdf * brdf;
+            auto cubeReflectance = specularRgb + brdf;
+
+            auto R = reflect(E, N);
+            auto fragmentViewDir = float3(varNormal.w(), varTangent.w(), varBitangent.w());
+            auto parallax = cubeMapInfo.xyz() + cubeMapInfo.w() * fragmentViewDir;
+            auto lod = lightInfo.z() * roughness; // ROUGHNESS_MIPS * roughness
+
+            std::optional<Float3> cubeLight;
+
+            if (has(QEACP_LIGHTALL_BOXPARALLAX))
+            {
+                auto ray = R * cubeMapInfo.w();
+                auto scale = (sign(ray) - parallax) / ray;
+                auto minScale = min(min(scale.x(), scale.y()), scale.z());
+                auto tc = parallax + ray * minScale;
+                auto outside = max(max(abs(tc.x()), abs(tc.y())), abs(tc.z())) > 1.00001f;
+
+                cubeLight = sampleLevel(cubeMap, tc, lod).xyz() * (1.f - toFloat(outside));
+            }
+            else
+            {
+                cubeLight = sampleLevel(cubeMap, R + parallax, lod).xyz();
+            }
+
+            *cubeLight = *cubeLight * enableTextures.w();
+
+            if (pbr)
+                *cubeLight = *cubeLight * *cubeLight;
+
+            result = result + *cubeLight * cubeReflectance;
+        }
+
         // 5e: the sun's own term (USE_PRIMARY_LIGHT || SHADOWMAP_MODULATE):
         // its specular, and with the primary light its diffuse too (modulated
         // shadow maps leave the diffuse to the lightmap), through the mask
@@ -507,7 +554,7 @@ struct LightAllProgram final : ShaderProgram
     Uniform<Float4> viewOrigin;
     Uniform<Float4> alphaTest;
     Uniform<Float4> lightOrigin;
-    Uniform<Float4> lightInfo; // u_LightRadius, r_deluxeSpecular
+    Uniform<Float4> lightInfo; // u_LightRadius, r_deluxeSpecular, ROUGHNESS_MIPS (5f-B)
     Uniform<Float4> ambientLight;
     Uniform<Float4> directedLight;
     Uniform<Float4> normalScale;
@@ -526,6 +573,8 @@ struct LightAllProgram final : ShaderProgram
     Uniform<Float4> primaryLightAmbient;
     Uniform<Float4> fbufScale;          // r_FBufScale
     Uniform<Texture2D> shadowMask;      // 5e: tr.screenShadowImage
+    Uniform<TextureCube> cubeMap;       // 5f-B: the cubemap on TB_CUBEMAP (a 7th texture of 8, G13)
+    Uniform<Float4> cubeMapInfo;        // u_CubeMapInfo
 
     EACP_SHADER(modelViewProjection,
                 modelMatrix,
@@ -558,7 +607,9 @@ struct LightAllProgram final : ShaderProgram
                 primaryLightColor,
                 primaryLightAmbient,
                 fbufScale,
-                shadowMask)
+                shadowMask,
+                cubeMap,
+                cubeMapInfo)
 };
 
 // fogpass_vp.glsl / fogpass_fp.glsl
