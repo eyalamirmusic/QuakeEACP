@@ -246,8 +246,8 @@ struct DepthCopyProgram final : ShaderProgram
 //     result, and the comparison samples stay out of divergent control flow.
 //   - The PCF rotation's "random" angle is GL's arithmetic, but it is a float
 //     modulo of a number near 1.2e8, so its low bits are the GPU's and the
-//     compiler's: the three taps' rotation differs from GL's per pixel, as it
-//     does between two GL drivers.
+//     compiler's and may differ from GL's per pixel (measured: not what keeps
+//     the mask from matching GL's exactly; plan.md G53).
 struct ShadowMaskProgram final : ShaderProgram
 {
     explicit ShadowMaskProgram(int variantToUse)
