@@ -95,6 +95,8 @@ set(EACP_APP_SOURCES
     ${SOURCE_DIR}/eacp/Input.cpp
     ${SOURCE_DIR}/eacp/Host.h
     ${SOURCE_DIR}/eacp/Host.cpp
+    ${SOURCE_DIR}/eacp/FallbackTimer.h
+    ${SOURCE_DIR}/eacp/FallbackTimer.cpp
     ${SOURCE_DIR}/eacp/eacp_bridge.h
 )
 

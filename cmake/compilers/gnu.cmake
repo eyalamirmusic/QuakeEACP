@@ -11,12 +11,14 @@ set(ASM_SOURCES
     ${SOURCE_DIR}/asm/snapvector.c
 )
 
-add_compile_options(-Wall -Wimplicit -Wshadow
-    -Wstrict-prototypes -Wformat=2  -Wformat-security
-    -Wstrict-aliasing=2 -Wmissing-format-attribute
-    -Wdisabled-optimization -Werror-implicit-function-declaration)
+# The engine's C (and sys_osx.m) only: several of these are C-only options,
+# which GCC warns about on every C++ file of the eacp client (as msvc.cmake
+# keeps its /W4 and friends to C).
+set(_QEACP_C_LANGS "$<COMPILE_LANGUAGE:C,OBJC>")
+add_compile_options("$<${_QEACP_C_LANGS}:-Wall;-Wimplicit;-Wshadow;-Wstrict-prototypes;-Wformat=2;-Wformat-security;-Wstrict-aliasing=2;-Wmissing-format-attribute;-Wdisabled-optimization;-Werror-implicit-function-declaration>")
 
-add_compile_options(-Wno-format-zero-length -Wno-format-nonliteral)
+add_compile_options("$<${_QEACP_C_LANGS}:-Wno-format-zero-length;-Wno-format-nonliteral>")
+unset(_QEACP_C_LANGS)
 
 # There are lots of instances of union based aliasing in the code
 # that rely on the compiler not optimising them away, so disable it
