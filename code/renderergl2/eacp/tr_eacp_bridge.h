@@ -182,6 +182,10 @@ int		QEacpR_ReadPixels( int x, int y, int width, int height, void *rgba );
 /* Counters for r_speeds-like diagnostics: draws and pipelines built. */
 void	QEacpR_GetStats( int *draws, int *pipelines );
 
+/* The C half's end of an engine frame (tr_rhi_eacp.c, for GLimp_EndFrame):
+   counts down r_eacpLogDraws. */
+void	RHI_EacpEndFrame( void );
+
 #ifdef __cplusplus
 }
 #endif

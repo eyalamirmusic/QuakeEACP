@@ -121,6 +121,7 @@ void GLimp_EndFrame( void )
 	// here what was recorded is submitted, which is what bounds a long load
 	// that ends many engine frames inside one view frame
 	QEacpR_Submit();
+	RHI_EacpEndFrame();
 
 	if ( r_fullscreen->modified )
 	{

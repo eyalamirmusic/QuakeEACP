@@ -118,6 +118,7 @@ static struct {
 	int				maxPixels;
 
 	int				skippedDraws;
+	cvar_t			*logDraws;			// r_eacpLogDraws: frames left to log every draw of
 	qboolean		warnedCompressed;
 	qboolean		warnedCube;
 } eacp;
@@ -160,6 +161,16 @@ void RHI_InitCapabilities( void )
 	ri.Cvar_Set( "r_hdr", "0" );
 	ri.Cvar_Set( "r_postProcess", "0" );
 	ri.Cvar_Set( "r_ext_framebuffer_multisample", "0" );
+
+	eacp.logDraws = ri.Cvar_Get( "r_eacpLogDraws", "0", CVAR_TEMP );
+	ri.Cvar_SetDescription( eacp.logDraws, "Log every draw of the next N frames to the console (eacp backend)" );
+}
+
+// GLimp_EndFrame: one frame fewer to log
+void RHI_EacpEndFrame( void )
+{
+	if ( eacp.logDraws && eacp.logDraws->integer > 0 )
+		ri.Cvar_Set( "r_eacpLogDraws", va( "%d", eacp.logDraws->integer - 1 ) );
 }
 
 int RHI_GLESMajorVersion( void )
@@ -1155,6 +1166,23 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	draw.numVertices = numVertices;
 	draw.indices = eacp.indices;
 	draw.numIndices = numIndexes;
+
+	if ( eacp.logDraws && eacp.logDraws->integer > 0 )
+	{
+		const qeacpVertex_t *v0 = &draw.vertices[0];
+
+		ri.Printf( PRINT_ALL, "eacp draw: prog %d defs %d tex %u (%dx%d) samp %d bits 0x%x cull %d idx %d vtx %d "
+			"v0 (%g %g %g) st (%g %g) col (%g %g %g %g) base (%g %g %g %g) vert (%g %g %g %g) tm0 (%g %g %g %g) tm1 (%g %g %g %g) at (%g %g)\n",
+			draw.program, draw.program == QEACP_PROGRAM_GENERIC ? (int)( sp - tr.genericShader ) : -1,
+			draw.texture, t ? t->width : 0, t ? t->height : 0, draw.sampling, draw.stateBits, draw.cull,
+			numIndexes, numVertices, v0->xyz[0], v0->xyz[1], v0->xyz[2], v0->st0[0], v0->st0[1],
+			v0->color[0], v0->color[1], v0->color[2], v0->color[3],
+			draw.baseColor[0], draw.baseColor[1], draw.baseColor[2], draw.baseColor[3],
+			draw.vertColor[0], draw.vertColor[1], draw.vertColor[2], draw.vertColor[3],
+			draw.texMatrix[0][0], draw.texMatrix[0][1], draw.texMatrix[0][2], draw.texMatrix[0][3],
+			draw.texMatrix[1][0], draw.texMatrix[1][1], draw.texMatrix[1][2], draw.texMatrix[1][3],
+			draw.alphaTest[0], draw.alphaTest[1] );
+	}
 
 	QEacpR_Draw( &draw );
 }
