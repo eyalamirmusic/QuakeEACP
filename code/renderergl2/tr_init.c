@@ -154,6 +154,7 @@ cvar_t  *r_genNormalMaps;
 cvar_t  *r_forceSun;
 cvar_t  *r_forceSunLightScale;
 cvar_t  *r_forceSunAmbientScale;
+cvar_t  *r_forceBlurFactor;
 cvar_t  *r_sunlightMode;
 cvar_t  *r_drawSunRays;
 cvar_t  *r_sunShadows;
@@ -1159,6 +1160,9 @@ void R_Register( void )
 	r_forceSun = ri.Cvar_Get( "r_forceSun", "0", CVAR_CHEAT );
 	r_forceSunLightScale = ri.Cvar_Get( "r_forceSunLightScale", "1.0", CVAR_CHEAT );
 	r_forceSunAmbientScale = ri.Cvar_Get( "r_forceSunAmbientScale", "0.5", CVAR_CHEAT );
+	r_forceBlurFactor = ri.Cvar_Get( "r_forceBlurFactor", "0", CVAR_CHEAT );
+	ri.Cvar_SetDescription( r_forceBlurFactor, "The depth-of-field blur (RB_BokehBlur) for scenes whose refdef asks for none: "
+		"0 leaves it to the game (refdefex_t's blurFactor, which baseq3 never sets), above 0.2 draws the bokeh program" );
 	r_drawSunRays = ri.Cvar_Get( "r_drawSunRays", "0", CVAR_ARCHIVE | CVAR_LATCH );
 	r_sunlightMode = ri.Cvar_Get( "r_sunlightMode", "1", CVAR_ARCHIVE | CVAR_LATCH );
 

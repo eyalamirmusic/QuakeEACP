@@ -61,7 +61,18 @@ enum {
 	QEACP_PROGRAM_TONEMAP,		/* tr.tonemapShader (5d) */
 	QEACP_PROGRAM_CALCLEVELS,	/* tr.calclevels4xShader[] (5d) */
 	QEACP_PROGRAM_SHADOWMASK,	/* tr.shadowmaskShader (5e) */
-	QEACP_PROGRAM_COUNT
+
+	/* 5f-A: ids from 8 up, in ascending order (5f-B numbers its programs
+	   from the top of the key's range, QEACP_PROGRAM_COUNT - 1, down) */
+	QEACP_PROGRAM_DEPTHBLUR = 8,	/* tr.depthBlurShader[]: SSAO's and the sun mask's blurs */
+	QEACP_PROGRAM_SSAO = 9,			/* tr.ssaoShader */
+	QEACP_PROGRAM_PSHADOW = 10,		/* tr.pshadowShader: r_shadows 4's projection */
+	QEACP_PROGRAM_BOKEH = 11,		/* tr.bokehShader */
+	QEACP_PROGRAM_GREYSCALE = 12,	/* tr.greyscaleShader: r_greyscale */
+
+	/* what the pipeline key's 7 program bits hold (tr_rhi_eacp.cpp's
+	   pipelineKey): ids are any of 0 .. QEACP_PROGRAM_COUNT - 1 */
+	QEACP_PROGRAM_COUNT = 128
 };
 
 /*
@@ -133,6 +144,19 @@ from draw to draw are uniforms instead.
 #define QEACP_SHADOWMASK_FILTER		0x0001
 #define QEACP_SHADOWMASK_FILTER2	0x0002
 #define QEACP_SHADOWMASK_CASCADE	0x0004
+
+/* 5f-A: SSAO, pshadows and the post effects. */
+
+/* depthBlur: tr.depthBlurShader[i]'s defines, i & 1 USE_VERTICAL_BLUR (else
+   USE_HORIZONTAL_BLUR), i & 2 no USE_DEPTH */
+#define QEACP_DEPTHBLUR_VERTICAL	0x0001
+#define QEACP_DEPTHBLUR_NODEPTH		0x0002
+
+/* texturecolor sampling a depth image (FBO_BlitFromTexture of
+   tr.renderDepthImage into tr.hdrDepthImage, the linear-filterable copy of
+   the view's depth SSAO and the depth blurs read): the plane is
+   depthTextures[QEACP_DEPTH_SCREEN] */
+#define QEACP_TEXTURECOLOR_DEPTH	0x0001
 
 /* The per-vertex records of a static geometry's side buffer
    (QEacpR_GeometryDefineExtra), in float4s: an MD3's frames are
@@ -296,6 +320,15 @@ typedef struct {
 	float			primaryLightColor[4];	/* u_PrimaryLightColor */
 	float			primaryLightAmbient[4];	/* u_PrimaryLightAmbient */
 	float			fbufScale[4];			/* r_FBufScale: 1 / vidWidth, 1 / vidHeight */
+
+	/* 5f-A: ssao and depthBlur read viewInfo (zfar / znear, zfar, then the
+	   texel sizes), bokeh invTexRes and color; the pshadow's depth plane is
+	   depthTextures[QEACP_DEPTH_SCREEN], its light lightOrigin and
+	   lightInfo.x (u_LightRadius) and the three axes below */
+	float			lightForward[4];		/* u_LightForward, u_LightRight, u_LightUp */
+	float			lightRight[4];
+	float			lightUp[4];
+	float			greyscale[4];			/* x: u_Greyscale */
 } qeacpDraw_t;
 
 /* GLS_* bits, as the C++ half reads stateBits. tr_rhi_eacp.c checks each
@@ -378,6 +411,18 @@ void	QEacpR_GeometryDefineExtra( unsigned int id, const float *data, int numFloa
    depths[i] passes a LEQUAL depth test there. Waits for the GPU. Returns 0
    when it cannot answer (no frame, no target, no queries). */
 int		QEacpR_TestDepths( int count, const int *xy, const float *depths, int *visible );
+
+/* 5f-A: GL's occlusion queries (glBeginQuery(GL_SAMPLES_PASSED)), which the
+   sun rays' visibility test is: the samples the draws between Begin and End
+   pass, read back a frame later as GL reads them. Query `id` (1 or more) is
+   a set of its own, so one frame's query can be read while the next frame
+   writes the other. QueryResult waits for the frame that recorded it, and
+   is 0 for a query whose last Begin..End drew nothing. */
+int		QEacpR_SupportsOcclusionQueries( void );
+void	QEacpR_BeginQuery( unsigned int id );
+void	QEacpR_EndQuery( void );
+unsigned int	QEacpR_QueryResult( unsigned int id );
+void	QEacpR_DeleteQuery( unsigned int id );
 
 /* Changes whenever streamed ranges stop being valid (each view frame), so the
    C half knows when reuseStream may not be asked for. */

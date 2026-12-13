@@ -30,6 +30,7 @@
 #include "RendererEacp.h"
 #include "EacpShaders.h"
 #include "EacpPostShaders.h"
+#include "EacpEffectShaders.h"
 #include "tr_eacp_bridge.h"
 
 #include <eacp/GPU/GPU.h>
@@ -184,6 +185,14 @@ struct Backend
     std::unique_ptr<OcclusionQueries> queries;
     std::unordered_map<int, std::unique_ptr<RenderPipeline>> probePipelines; // by target signature
     std::vector<std::uint64_t> queryResults;
+
+    // 5f-A: GL's occlusion queries (the sun rays'), a set of one per id;
+    // whether the last Begin..End of each reached a pass; the query begun and
+    // waiting for the next pass, and whether the open pass counts into one
+    std::unordered_map<unsigned int, std::unique_ptr<OcclusionQueries>> glQueries;
+    std::unordered_map<unsigned int, bool> glQueryRecorded;
+    unsigned int pendingQuery = 0;
+    bool queryOpen = false;
 };
 
 Backend backend;
@@ -222,15 +231,22 @@ int variantBitsFor(int program, int variant)
         case QEACP_PROGRAM_TONEMAP: return variant & QEACP_TONEMAP_PBR;
         case QEACP_PROGRAM_CALCLEVELS:
             return variant & (QEACP_CALCLEVELS_PBR | QEACP_CALCLEVELS_FIRSTPASS);
+
+        // 5f-A
+        case QEACP_PROGRAM_TEXTURECOLOR: return variant & QEACP_TEXTURECOLOR_DEPTH;
+        case QEACP_PROGRAM_DEPTHBLUR:
+            return variant & (QEACP_DEPTHBLUR_VERTICAL | QEACP_DEPTHBLUR_NODEPTH);
+
         default: return 0;
     }
 }
 
 // fogpass samples nothing, so it has one variant per bit set, not four, and
-// shadowmask's samplers are fixed (5e)
+// shadowmask's samplers are fixed (5e), as are the pshadow's (5f-A)
 int samplingBitsFor(int program, int sampling)
 {
-    return (program == QEACP_PROGRAM_FOGPASS || program == QEACP_PROGRAM_SHADOWMASK)
+    return (program == QEACP_PROGRAM_FOGPASS || program == QEACP_PROGRAM_SHADOWMASK
+            || program == QEACP_PROGRAM_PSHADOW)
                ? 0
                : (sampling & 3);
 }
@@ -273,6 +289,30 @@ ProgramVariant& variantFor(int program, int variantBits, int samplingBits)
             case QEACP_PROGRAM_SHADOWMASK:
                 variant.program = std::make_unique<ShadowMaskProgram>(bits);
                 break;
+
+            // 5f-A
+            case QEACP_PROGRAM_TEXTURECOLOR:
+                if (bits & QEACP_TEXTURECOLOR_DEPTH)
+                    variant.program = std::make_unique<TextureColorDepthProgram>();
+                else
+                    variant.program = std::make_unique<TextureColorProgram>(sampling);
+                break;
+            case QEACP_PROGRAM_DEPTHBLUR:
+                variant.program = std::make_unique<DepthBlurProgram>(bits, sampling);
+                break;
+            case QEACP_PROGRAM_SSAO:
+                variant.program = std::make_unique<SsaoProgram>(sampling);
+                break;
+            case QEACP_PROGRAM_PSHADOW:
+                variant.program = std::make_unique<PshadowProgram>();
+                break;
+            case QEACP_PROGRAM_BOKEH:
+                variant.program = std::make_unique<BokehProgram>(sampling);
+                break;
+            case QEACP_PROGRAM_GREYSCALE:
+                variant.program = std::make_unique<GreyscaleProgram>(sampling);
+                break;
+
             default:
                 variant.program = std::make_unique<TextureColorProgram>(sampling);
                 break;
@@ -632,6 +672,13 @@ void endPass()
 {
     if (backend.pass)
     {
+        // 5f-A: a GL occlusion query counts what its pass drew
+        if (backend.queryOpen)
+        {
+            backend.pass->endOcclusionQuery();
+            backend.queryOpen = false;
+        }
+
         backend.pass->end();
         backend.pass.reset();
     }
@@ -673,8 +720,29 @@ bool beginPass(bool clearColor, const float* color, bool clearDepth)
     descriptor.depthTarget.texture = target.depthTexture;
     descriptor.label = "renderergl2";
 
+    // 5f-A: the first pass after a GL occlusion query began counts into it
+    OcclusionQueries* queries = nullptr;
+
+    if (backend.pendingQuery)
+    {
+        auto found = backend.glQueries.find(backend.pendingQuery);
+
+        if (found != backend.glQueries.end() && found->second && found->second->isValid())
+            queries = found->second.get();
+    }
+
+    descriptor.occlusionQueries = queries;
+
     backend.pass.reset(new RenderPass(backend.frame->beginPass(*target.texture, descriptor)));
     *target.depthValid = true;
+
+    if (queries)
+    {
+        backend.pass->beginOcclusionQuery(0, OcclusionMode::SampleCount);
+        backend.queryOpen = true;
+        backend.glQueryRecorded[backend.pendingQuery] = true;
+        backend.pendingQuery = 0;
+    }
 
     applyViewport();
     applyScissor();
@@ -797,6 +865,122 @@ Texture& textureFor(unsigned int id)
         return *backend.textures[id].texture;
 
     return *backend.white;
+}
+
+/*
+-----------------------------------------------------------------------------
+5f-A: SSAO, the depth blurs, pshadows, bokeh, greyscale
+-----------------------------------------------------------------------------
+*/
+
+// A depth plane a program samples: the sampleable target holding it, and not
+// one the pass attaches. Null when there is none to read.
+const Texture* depthPlaneFor(unsigned int id, const BoundTarget& target)
+{
+    auto* slot = targetSlot(id);
+
+    if (!slot || !slot->texture->hasSampleableDepth())
+        return nullptr;
+
+    const auto* plane = slot->texture.get();
+
+    if (plane == target.texture || plane == target.depthTexture)
+        return nullptr;
+
+    return plane;
+}
+
+// The uniforms and textures of a 5f-A draw (and of texturecolor reading a
+// depth image); false to drop it.
+bool bindEffect(const qeacpDraw_t& draw, ProgramVariant& variant, const BoundTarget& target, Texture& diffuse)
+{
+    switch (draw.program)
+    {
+        case QEACP_PROGRAM_SSAO:
+        {
+            auto& program = static_cast<SsaoProgram&>(*variant.program);
+
+            program.viewInfo = asFloat4(draw.viewInfo);
+            program.texFlip = asFloat4(draw.texFlip);
+            program.depthMap = diffuse;
+            return true;
+        }
+
+        case QEACP_PROGRAM_DEPTHBLUR:
+        {
+            auto& program = static_cast<DepthBlurProgram&>(*variant.program);
+            auto& depth = textureFor(draw.textures[QEACP_TEXTURE_LIGHTMAP]);
+
+            if (&depth == target.texture)
+                return false;
+
+            program.viewInfo = asFloat4(draw.viewInfo);
+            program.texFlip = asFloat4(draw.texFlip);
+            program.image = diffuse;
+            program.depthMap = depth;
+            return true;
+        }
+
+        case QEACP_PROGRAM_PSHADOW:
+        {
+            auto& program = static_cast<PshadowProgram&>(*variant.program);
+            const auto* plane = depthPlaneFor(draw.depthTextures[QEACP_DEPTH_SCREEN], target);
+
+            if (!plane)
+                return false;
+
+            program.modelViewProjection = asFloat4x4(draw.mvp);
+            program.lightOrigin = asFloat4(draw.lightOrigin);
+            program.lightForward = asFloat4(draw.lightForward);
+            program.lightRight = asFloat4(draw.lightRight);
+            program.lightUp = asFloat4(draw.lightUp);
+            program.lightInfo = asFloat4(draw.lightInfo);
+            program.shadowMap = *plane;
+            return true;
+        }
+
+        case QEACP_PROGRAM_BOKEH:
+        {
+            auto& program = static_cast<BokehProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw.mvp);
+            program.colorScale = asFloat4(draw.color);
+            program.invTexRes = asFloat4(draw.invTexRes);
+            program.texFlip = asFloat4(draw.texFlip);
+            program.image = diffuse;
+            return true;
+        }
+
+        case QEACP_PROGRAM_GREYSCALE:
+        {
+            auto& program = static_cast<GreyscaleProgram&>(*variant.program);
+
+            program.fbufScale = asFloat4(draw.fbufScale);
+            program.greyscale = asFloat4(draw.greyscale);
+            program.texFlip = asFloat4(draw.texFlip);
+            program.image = diffuse;
+            return true;
+        }
+
+        case QEACP_PROGRAM_TEXTURECOLOR:
+        {
+            if (!(draw.variant & QEACP_TEXTURECOLOR_DEPTH))
+                return false;
+
+            auto& program = static_cast<TextureColorDepthProgram&>(*variant.program);
+            const auto* plane = depthPlaneFor(draw.depthTextures[QEACP_DEPTH_SCREEN], target);
+
+            if (!plane)
+                return false;
+
+            program.modelViewProjection = asFloat4x4(draw.mvp);
+            program.color = asFloat4(draw.color);
+            program.plane = *plane;
+            return true;
+        }
+
+        default: return false;
+    }
 }
 
 /*
@@ -967,6 +1151,11 @@ extern "C" void QEacpR_Shutdown(void)
     backend.viewport = {};
     backend.scissor = {};
     backend.boundColor = backend.boundDepth = 0;
+
+    // 5f-A
+    backend.glQueries.clear();
+    backend.glQueryRecorded.clear();
+    backend.pendingQuery = 0;
 }
 
 extern "C" const char* QEacpR_DeviceName(void)
@@ -1665,8 +1854,26 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             break;
         }
 
+        // 5f-A
+        case QEACP_PROGRAM_DEPTHBLUR:
+        case QEACP_PROGRAM_SSAO:
+        case QEACP_PROGRAM_PSHADOW:
+        case QEACP_PROGRAM_BOKEH:
+        case QEACP_PROGRAM_GREYSCALE:
+            if (!bindEffect(*draw, variant, target, diffuse))
+                return;
+            break;
+
         default:
         {
+            // 5f-A: texturecolor reading a depth image
+            if (draw->variant & QEACP_TEXTURECOLOR_DEPTH)
+            {
+                if (!bindEffect(*draw, variant, target, diffuse))
+                    return;
+                break;
+            }
+
             auto& program = static_cast<TextureColorProgram&>(*variant.program);
 
             program.modelViewProjection = asFloat4x4(draw->mvp);
@@ -2007,4 +2214,64 @@ extern "C" void QEacpR_GetStats(int* draws, int* pipelines, int* programs, int* 
     *pipelines = backend.pipelinesBuilt;
     *programs = backend.programsBuilt;
     *staticKiB = (int) (backend.staticBytes / 1024);
+}
+
+/*
+-----------------------------------------------------------------------------
+5f-A: GL's occlusion queries (the sun rays' visibility). Begin ends the open
+pass, so that the next pass - the one the sun's quad opens - names the
+query's set and counts into it; End ends that pass. The result is read the
+frame after, as GL reads it, and waits for the frame that wrote it.
+-----------------------------------------------------------------------------
+*/
+
+extern "C" int QEacpR_SupportsOcclusionQueries(void)
+{
+    return Device::shared().supportsOcclusionQueries() ? 1 : 0;
+}
+
+extern "C" void QEacpR_BeginQuery(unsigned int id)
+{
+    if (id == 0)
+        return;
+
+    endPass();
+
+    auto& queries = backend.glQueries[id];
+
+    if (!queries)
+        queries = std::make_unique<OcclusionQueries>(Device::shared(), 1);
+
+    backend.glQueryRecorded[id] = false;
+    backend.pendingQuery = queries->isValid() ? id : 0;
+}
+
+extern "C" void QEacpR_EndQuery(void)
+{
+    if (backend.queryOpen)
+        endPass();
+
+    backend.pendingQuery = 0;
+}
+
+extern "C" unsigned int QEacpR_QueryResult(unsigned int id)
+{
+    auto found = backend.glQueries.find(id);
+
+    // a query whose last Begin..End drew nothing counted nothing
+    if (found == backend.glQueries.end() || !found->second || !backend.glQueryRecorded[id])
+        return 0;
+
+    const auto samples = found->second->result(0);
+
+    return samples > 0xffffffffu ? 0xffffffffu : (unsigned int) samples;
+}
+
+extern "C" void QEacpR_DeleteQuery(unsigned int id)
+{
+    if (backend.pendingQuery == id)
+        backend.pendingQuery = 0;
+
+    backend.glQueries.erase(id);
+    backend.glQueryRecorded.erase(id);
 }
