@@ -297,12 +297,15 @@ GLuint		RHI_GetQueryResult( GLuint query );
 DEBUG DRAWING
 
 GL-only helpers for debug visualisation. A backend without them leaves
-RHI_DEBUG_DRAW undefined and the callers compile them out.
+RHI_DEBUG_DRAW undefined and the callers compile them out: the build of
+such a backend defines RHI_NO_DEBUG_DRAW (the eacp one does).
 
 ====================================================================
 */
 
+#ifndef RHI_NO_DEBUG_DRAW
 #define RHI_DEBUG_DRAW
+#endif
 
 #ifdef RHI_DEBUG_DRAW
 // r_showNormals: draw numVerts/2 lines from a temporary buffer, preserving
