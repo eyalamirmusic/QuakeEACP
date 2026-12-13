@@ -244,6 +244,16 @@ static struct {
 	int				depthClampDraws;
 	int				shadowMaskDraws;
 	int				depthCopies;
+
+	// 5f-A
+	GLuint			nextQuery;			// RHI_CreateQueries' ids, from 1
+	int				ssaoDraws;
+	int				depthBlurDraws;
+	int				pshadowDraws;
+	int				bokehDraws;
+	int				greyscaleDraws;
+	int				depthBlits;			// texturecolor reading a depth image (tr.hdrDepthImage's copy)
+	int				queriesRecorded;
 } eacp;
 
 /*
@@ -296,20 +306,21 @@ void RHI_InitCapabilities( void )
 	glRefConfig.vaoCacheGlIndexSize = sizeof( unsigned int );
 	glRefConfig.memInfo = MI_NONE;
 
-	// What needs more than the FBOs stays off until its step: SSAO, cubemaps,
-	// sun rays (an occlusion query) and projected shadows (5f). These are
-	// latched or read per frame; forced here, before the images and programs
-	// they would ask for are made. Sun shadows are drawn since 5e (a
-	// q3gl2_sun, or r_forceSun): the cascades by the depth prepass's programs,
-	// the mask by shadowmask, the light by lightall. Not their depth blur
-	// (r_shadowBlur, off by default): its programs are SSAO's (5f).
-	ri.Cvar_Set( "r_ssao", "0" );
+	// What needs more than the FBOs stays off until its step: cubemaps (5f).
+	// Latched; forced here, before the images and programs it would ask for
+	// are made. Sun shadows are drawn since 5e (a q3gl2_sun, or r_forceSun):
+	// the cascades by the depth prepass's programs, the mask by shadowmask,
+	// the light by lightall.
 	ri.Cvar_Set( "r_cubeMapping", "0" );
-	ri.Cvar_Set( "r_drawSunRays", "0" );
-	ri.Cvar_Set( "r_shadowBlur", "0" );
 
-	if ( r_shadows->integer == 4 )
-		ri.Cvar_Set( "r_shadows", "1" );
+	// 5f-A: SSAO (r_ssao) and the sun mask's depth blur (r_shadowBlur), with
+	// the depthBlur programs they share; projected shadows (r_shadows 4, which
+	// is the cg_shadows cvar); sun
+	// rays (r_drawSunRays), whose visibility test is GL's occlusion query
+	// (RHI_BeginOcclusionQuery, below); bokeh and greyscale. None is forced
+	// off any more. The occlusion query is reported only where eacp has one
+	// (not WebGPU, G14): without it the engine draws the rays unconditionally.
+	glRefConfig.occlusionQuery = QEacpR_SupportsOcclusionQueries() ? qtrue : qfalse;
 
 	eacp.logDraws = ri.Cvar_Get( "r_eacpLogDraws", "0", CVAR_TEMP );
 	ri.Cvar_SetDescription( eacp.logDraws, "Log every draw of the next N frames to the console (eacp backend)" );
@@ -421,6 +432,10 @@ void RHI_PrintMemInfo( void )
 		eacp.vertexAnimDraws, eacp.boneAnimDraws, eacp.gpuAnimation ? eacp.gpuAnimation->integer : 0, eacp.flareTests );
 	ri.Printf( PRINT_ALL, "eacp: %d depth-clamped draws (sun cascades), %d shadow mask draws, %d depth copies\n",
 		eacp.depthClampDraws, eacp.shadowMaskDraws, eacp.depthCopies );
+	ri.Printf( PRINT_ALL, "eacp: %d ssao, %d depth blur, %d depth-to-colour blit, %d pshadow, %d bokeh, %d greyscale draws, "
+		"%d occlusion queries recorded (5f-A)\n",
+		eacp.ssaoDraws, eacp.depthBlurDraws, eacp.depthBlits, eacp.pshadowDraws, eacp.bokehDraws, eacp.greyscaleDraws,
+		eacp.queriesRecorded );
 }
 
 /*
@@ -733,12 +748,23 @@ static GLuint EacpDepthPlane( GLuint image )
 	return image;
 }
 
+// 5f-A: whether texture `texture` is a depth image (no eacp texture of its
+// own: EacpDepthPlane holds its plane)
+static qboolean EacpIsDepthImage( GLuint texture )
+{
+	const eacpTexture_t *t = EacpTexture( texture );
+
+	return t && t->depthImage;
+}
+
 // What a view reads of its depth after the prepass (5e): the sun's shadow
-// mask, and SSAO (5f; forced off). The copies that feed them (the MSAA depth
+// mask, SSAO (5f-A), and the sun rays' sun, drawn into tr.sunRaysFbo against
+// tr.renderDepthImage (5f-A). The copies that feed them (the MSAA depth
 // resolve, the direct-to-window copy) are skipped when nothing will read them.
 static qboolean EacpViewDepthIsRead( void )
 {
-	return ( r_sunlightMode->integer && ( backEnd.viewParms.flags & VPF_USESUNLIGHT ) ) || r_ssao->integer;
+	return ( r_sunlightMode->integer && ( backEnd.viewParms.flags & VPF_USESUNLIGHT ) ) || r_ssao->integer
+		|| r_drawSunRays->integer;
 }
 
 static byte *EacpScratchPixels( int bytes )
@@ -2051,6 +2077,95 @@ static void EacpBones( const shaderProgram_t *sp, eacpAnim_t *anim )
 	anim->numBones = glState.boneAnimation;
 }
 
+/*
+** EacpResolveProgram5fA
+**
+** 5f-A's programs, recognised by address like the rest: SSAO and the depth
+** blurs it shares with the sun's mask (RB_DrawSurfs, after the depth
+** prepass), the projected shadows (ProjectPshadowVBOGLSL), bokeh
+** (RB_BokehBlur) and greyscale (RB_PresentToScreen). qfalse for anything
+** else.
+*/
+static qboolean EacpResolveProgram5fA( const shaderProgram_t *sp, qeacpDraw_t *draw )
+{
+	// ssao: the linear copy of the view's depth (tr.hdrDepthImage) on
+	// TB_COLORMAP, drawn into tr.quarterFbo[0]
+	if ( sp == &tr.ssaoShader )
+	{
+		draw->program = QEACP_PROGRAM_SSAO;
+		EacpCopy4( draw->viewInfo, EacpUniform( sp, UNIFORM_VIEWINFO ), 4, 0.0f );
+		return qtrue;
+	}
+
+	// depthBlur: the image on TB_COLORMAP, tr.hdrDepthImage on TB_LIGHTMAP
+	if ( sp >= tr.depthBlurShader && sp < tr.depthBlurShader + ARRAY_LEN( tr.depthBlurShader ) )
+	{
+		const int index = (int)( sp - tr.depthBlurShader );
+
+		draw->program = QEACP_PROGRAM_DEPTHBLUR;
+		draw->variant = ( ( index & 1 ) ? QEACP_DEPTHBLUR_VERTICAL : 0 ) | ( ( index & 2 ) ? QEACP_DEPTHBLUR_NODEPTH : 0 );
+		EacpCopy4( draw->viewInfo, EacpUniform( sp, UNIFORM_VIEWINFO ), 4, 0.0f );
+		draw->textures[QEACP_TEXTURE_LIGHTMAP] = eacp.boundTextures[TB_LIGHTMAP];
+		return qtrue;
+	}
+
+	// pshadow (USE_PCF, USE_DISCARD): the shadow map on TB_DIFFUSEMAP is a
+	// depth image, so the target holding its plane
+	if ( sp == &tr.pshadowShader )
+	{
+		draw->program = QEACP_PROGRAM_PSHADOW;
+		EacpCopy4( draw->lightOrigin, EacpUniform( sp, UNIFORM_LIGHTORIGIN ), 4, 0.0f );
+		EacpCopy4( draw->lightForward, EacpUniform( sp, UNIFORM_LIGHTFORWARD ), 3, 0.0f );
+		EacpCopy4( draw->lightRight, EacpUniform( sp, UNIFORM_LIGHTRIGHT ), 3, 0.0f );
+		EacpCopy4( draw->lightUp, EacpUniform( sp, UNIFORM_LIGHTUP ), 3, 0.0f );
+		draw->lightInfo[0] = *EacpUniform( sp, UNIFORM_LIGHTRADIUS );
+		draw->depthTextures[QEACP_DEPTH_SCREEN] = EacpDepthPlane( eacp.boundTextures[TB_DIFFUSEMAP] );
+		return qtrue;
+	}
+
+	// bokeh: FBO_Blit's, with the blur's scale in u_InvTexRes
+	if ( sp == &tr.bokehShader )
+	{
+		draw->program = QEACP_PROGRAM_BOKEH;
+		EacpCopy4( draw->color, EacpUniform( sp, UNIFORM_COLOR ), 4, 0.0f );
+		EacpCopy4( draw->invTexRes, EacpUniform( sp, UNIFORM_INVTEXRES ), 2, 0.0f );
+		return qtrue;
+	}
+
+	// greyscale: the render FBO's colour onto the window, its quad in pixels
+	// (r_FBufScale turns them into clip space; GLSL_GetShaderHeader prints it
+	// with %f, so GL's is rounded to six decimals, and so is this)
+	if ( sp == &tr.greyscaleShader )
+	{
+		draw->program = QEACP_PROGRAM_GREYSCALE;
+		draw->greyscale[0] = *EacpUniform( sp, UNIFORM_GREYSCALE );
+		draw->fbufScale[0] = (float)atof( va( "%f", 1.0f / (float)glConfig.vidWidth ) );
+		draw->fbufScale[1] = (float)atof( va( "%f", 1.0f / (float)glConfig.vidHeight ) );
+		return qtrue;
+	}
+
+	return qfalse;
+}
+
+// r_speeds-like counters of 5f-A's draws (RHI_PrintMemInfo)
+static void EacpCount5fA( const qeacpDraw_t *draw )
+{
+	switch ( draw->program )
+	{
+		case QEACP_PROGRAM_SSAO:		eacp.ssaoDraws++; break;
+		case QEACP_PROGRAM_DEPTHBLUR:	eacp.depthBlurDraws++; break;
+		case QEACP_PROGRAM_PSHADOW:		eacp.pshadowDraws++; break;
+		case QEACP_PROGRAM_BOKEH:		eacp.bokehDraws++; break;
+		case QEACP_PROGRAM_GREYSCALE:	eacp.greyscaleDraws++; break;
+		case QEACP_PROGRAM_TEXTURECOLOR:
+			if ( draw->variant & QEACP_TEXTURECOLOR_DEPTH )
+				eacp.depthBlits++;
+			break;
+		default:
+			break;
+	}
+}
+
 static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw, float *lerp, eacpAnim_t *anim )
 {
 	*lerp = 0.0f;
@@ -2228,6 +2343,15 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 	{
 		draw->program = QEACP_PROGRAM_TEXTURECOLOR;
 		EacpCopy4( draw->color, EacpUniform( sp, UNIFORM_COLOR ), 4, 0.0f );
+
+		// 5f-A: a depth image blitted into a colour target (tr.renderDepthImage
+		// into tr.hdrDepthImage for SSAO and the depth blurs) samples its plane
+		if ( EacpIsDepthImage( eacp.boundTextures[TB_COLORMAP] ) )
+		{
+			draw->variant = QEACP_TEXTURECOLOR_DEPTH;
+			draw->depthTextures[QEACP_DEPTH_SCREEN] = EacpDepthPlane( eacp.boundTextures[TB_COLORMAP] );
+		}
+
 		return qtrue;
 	}
 
@@ -2287,7 +2411,7 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 		return qtrue;
 	}
 
-	return qfalse;
+	return EacpResolveProgram5fA( sp, draw );
 }
 
 /*
@@ -2427,9 +2551,13 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 		eacp.shadowMaskDraws++;
 
 	// fogpass samples nothing, and shadowmask's TB_COLORMAP is a depth image
-	// (draw.depthTextures)
-	draw.textures[QEACP_TEXTURE_DIFFUSE] = ( draw.program == QEACP_PROGRAM_FOGPASS || draw.program == QEACP_PROGRAM_SHADOWMASK )
+	// (draw.depthTextures), as are the pshadow's and a depth blit's (5f-A)
+	draw.textures[QEACP_TEXTURE_DIFFUSE] = ( draw.program == QEACP_PROGRAM_FOGPASS || draw.program == QEACP_PROGRAM_SHADOWMASK
+		|| draw.program == QEACP_PROGRAM_PSHADOW
+		|| ( draw.program == QEACP_PROGRAM_TEXTURECOLOR && ( draw.variant & QEACP_TEXTURECOLOR_DEPTH ) ) )
 		? 0 : eacp.boundTextures[TB_DIFFUSEMAP];
+
+	EacpCount5fA( &draw );
 	t = EacpTexture( draw.textures[QEACP_TEXTURE_DIFFUSE] );
 
 	if ( t && t->defined )
@@ -2868,16 +2996,55 @@ void RHI_ReadPixels( int x, int y, int width, int height, GLenum format, GLenum 
 	}
 }
 
+/*
+** 5f-A: GL's occlusion queries, which only the sun rays ask for (R_InitQueries
+** with r_drawSunRays: two, one per frame, each read the frame after it was
+** recorded). glRefConfig.occlusionQuery says whether eacp has them; each id is
+** a query set of its own in the C++ half (QEacpR_BeginQuery).
+*/
 void RHI_CreateQueries( int count, GLuint *queries )
 {
-	Com_Memset( queries, 0, sizeof( *queries ) * count );
+	int i;
+
+	for ( i = 0; i < count; i++ )
+		queries[i] = ++eacp.nextQuery;
 }
 
-void RHI_DeleteQueries( int count, GLuint *queries ) {}
-void RHI_BeginOcclusionQuery( GLuint query ) {}
-void RHI_EndOcclusionQuery( void ) {}
+void RHI_DeleteQueries( int count, GLuint *queries )
+{
+	int i;
+
+	for ( i = 0; i < count; i++ )
+	{
+		if ( queries[i] )
+			QEacpR_DeleteQuery( queries[i] );
+
+		queries[i] = 0;
+	}
+}
+
+void RHI_BeginOcclusionQuery( GLuint query )
+{
+	if ( !query )
+		return;
+
+	QEacpR_BeginQuery( query );
+	eacp.queriesRecorded++;
+}
+
+void RHI_EndOcclusionQuery( void )
+{
+	QEacpR_EndQuery();
+}
+
+// QEacpR_QueryResult waits for the frame that wrote the query, as GL's
+// glGetQueryObjectuiv(GL_QUERY_RESULT) does
 qboolean RHI_QueryResultAvailable( GLuint query ) { return qtrue; }
-GLuint RHI_GetQueryResult( GLuint query ) { return 1; }
+
+GLuint RHI_GetQueryResult( GLuint query )
+{
+	return query ? QEacpR_QueryResult( query ) : 0;
+}
 
 // 5c: the flares, through occlusion queries rather than the depth readback
 // (which RHI_ReadPixels cannot do: the depth plane is not readable)

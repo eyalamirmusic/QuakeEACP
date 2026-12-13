@@ -396,7 +396,9 @@ void RE_BeginScene(const refdef_t *fd)
 	} 
 	else
 	{
-		tr.refdef.blurFactor = 0.0f;
+		// r_forceBlurFactor: a blur for testing RB_BokehBlur, which only a mod's
+		// refdefex_t asks for otherwise
+		tr.refdef.blurFactor = r_forceBlurFactor->value;
 	}
 
 	// derived info

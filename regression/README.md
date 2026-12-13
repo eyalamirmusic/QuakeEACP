@@ -61,6 +61,8 @@ pwsh regression\gate.ps1 capture van --profile vanilla       # renderergl1
 pwsh regression\gate.ps1 capture show --profile showcase     # gl2 + sun, SSAO, cubemaps, normal/parallax
 pwsh regression\gate.ps1 capture canary --set r_lightmap 1   # extra cvars
 pwsh regression\gate.ps1 capture sun --set r_forceSun 1      # sun shadows (the demo maps have no q3gl2_sun)
+pwsh regression\gate.ps1 capture ps --set cg_shadows 4       # projected shadows (renderergl2's r_shadows is cg_shadows)
+pwsh regression\gate.ps1 capture dof --set r_forceBlurFactor 0.3   # bokeh (baseq3 never sets a blur; a cheat cvar)
 pwsh regression\gate.ps1 menu gl                              # main menu + console, ioquake3.exe
 pwsh regression\gate.ps1 menu eacp --exe ioquake3-eacp.exe    # the same from the eacp exe
 pwsh regression\gate.ps1 compare gl\menu eacp\menu --perceptual
@@ -187,7 +189,10 @@ depends on how many frames the map load drew, so runs differ (plan.md, G52).
   - `r_mode -1`, 640x480, windowed
   - `s_initsound 0`, `net_enabled 0`, `com_hunkmegs 256`
   - an explicit `cl_renderer`
-  - `r_drawSunRays 0` and `r_flares 0` (both read back with latency)
+  - `r_drawSunRays 0` and `r_flares 0` (both read back with latency; a
+    `--set r_drawSunRays 1` comes after the pin and turns the sun rays on: their
+    query is read one frame late on GL and eacp alike, so a timedemo capture is
+    still repeatable)
   - `con_notifytime 0`, because console notify lines expire on wall-clock time
   - `cg_lagometer 0`
   - `in_mouse 0`
