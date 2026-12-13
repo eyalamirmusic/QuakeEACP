@@ -20,8 +20,9 @@
   The menu capture is wall-clock: the frames are taken after fixed numbers of
   frames (wait), at about 60 fps on both (com_maxfps 60 for the GL exe, the
   display's refresh for eacp), so animated parts (the banner model, the
-  cursor, the console's slide) differ a little between runs. Compare menu
-  captures with --perceptual only.
+  cursor, the console's slide) differ a little between runs. A menu capture
+  is two directories, LABEL\menu and LABEL\console; compare them pairwise
+  with --perceptual (gate.ps1 compare A\menu B\menu --perceptual).
 
   Run it in an interactive desktop session (on the Windows box: over
   `ssh win-desktop`, never `ssh win`, whose session 0 has no desktop).
@@ -263,11 +264,20 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 	if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
 	New-Item -ItemType Directory -Force -Path $out | Out-Null
 
+	# one capture per screen, each a directory of its own (a new r_gateCapture
+	# directory restarts the frame count, so frame000000.png is the first
+	# frame of that screen on both executables)
+	$menuDir = Join-Path $out 'menu'
+	$consoleDir = Join-Path $out 'console'
+	New-Item -ItemType Directory -Force -Path $menuDir, $consoleDir | Out-Null
+
 	$eacp = (Split-Path $Exe -Leaf) -like '*eacp*'
 	$h = New-GameHome "menu-$Label"
 	try {
-		# frames 0-1: the main menu after 300 frames; frames 2-3: the console,
-		# 120 frames after it was opened (it has finished sliding by then)
+		# the main menu after 300 command-buffer frames, the console 120 after
+		# it was opened (it has finished sliding by then); wait counts
+		# Cbuf_Execute calls, several to a rendered frame, so each window is
+		# 10 of them
 		$autoexec = @(
 			'set r_mode -1'
 			'set r_customwidth 640'
@@ -283,26 +293,34 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 			"set com_maxfps $(if ($eacp) { 0 } else { 60 })"
 			'set r_swapInterval 0'
 		) + $Sets + @(
-			"set r_gateCapture `"$($out.Replace('\', '/'))`""
 			'wait 300'
+			"set r_gateCapture `"$($menuDir.Replace('\', '/'))`""
 			'set r_gateCaptureAll 1'
-			'wait 2'
+			'wait 10'
 			'set r_gateCaptureAll 0'
 			'toggleconsole'
 			'wait 120'
+			"set r_gateCapture `"$($consoleDir.Replace('\', '/'))`""
 			'set r_gateCaptureAll 1'
-			'wait 2'
+			'wait 10'
 			'set r_gateCaptureAll 0'
+			'set r_gateCapture ""'
 			'wait 2'
 			'quit'
 		)
 		Set-KeepAwake $true
-		$r = Invoke-Engine $h $autoexec ''
-		$log = Join-Path $h 'demoq3\qconsole.log'
-		if (Test-Path -LiteralPath $log) { Copy-Item -LiteralPath $log -Destination (Join-Path $out 'capture.log') }
-		$hashes = Join-Path $out 'hashes.txt'
-		if (-not (Test-Path -LiteralPath $hashes)) { throw "no hashes.txt was written, see $(Join-Path $out 'capture.log')" }
-		$frames = @(Get-Content -LiteralPath $hashes).Count
+		try {
+			$r = Invoke-Engine $h $autoexec ''
+		} finally {
+			$log = Join-Path $h 'demoq3\qconsole.log'
+			if (Test-Path -LiteralPath $log) { Copy-Item -LiteralPath $log -Destination (Join-Path $out 'capture.log') }
+		}
+		$frames = 0
+		foreach ($d in $menuDir, $consoleDir) {
+			$hashes = Join-Path $d 'hashes.txt'
+			if (-not (Test-Path -LiteralPath $hashes)) { throw "no $hashes was written, see $(Join-Path $out 'capture.log')" }
+			$frames += @(Get-Content -LiteralPath $hashes).Count
+		}
 		@(
 			"label=$Label"
 			'mode=menu'
@@ -314,7 +332,7 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 			"exit=$($r.ExitCode)"
 			'autoexec:'
 		) + ($autoexec | ForEach-Object { "  $_" }) | Set-Content -LiteralPath (Join-Path $out 'meta.txt') -Encoding ascii
-		Write-Host ("captured {0} menu frames with {1} in {2:N1}s -> {3}" -f $frames, (Split-Path $Exe -Leaf), $r.Seconds, $out)
+		Write-Host ("captured {0} menu/console frames with {1} in {2:N1}s -> {3}\menu, \console" -f $frames, (Split-Path $Exe -Leaf), $r.Seconds, $out)
 	} finally {
 		Set-KeepAwake $false
 		Remove-GameHome $h

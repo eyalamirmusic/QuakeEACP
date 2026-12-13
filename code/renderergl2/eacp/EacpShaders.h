@@ -63,7 +63,7 @@ struct GenericProgram final : ShaderProgram
         auto environment = float2(reflected.y() * -0.5f + 0.5f, reflected.z() * 0.5f + 0.5f);
         auto vector = float2(dot(position, tcGenVector0.xyz()), dot(position, tcGenVector1.xyz()));
 
-        auto generated = select(tcGen.w() > 0.5f,
+        auto texcoord = select(tcGen.w() > 0.5f,
                                 vector,
                                 select(tcGen.z() > 0.5f,
                                        environment,
@@ -73,7 +73,7 @@ struct GenericProgram final : ShaderProgram
         auto offsetPos = float2(position.x() + position.z(), position.y());
         constexpr float twoPi = 6.283185307179586f;
 
-        auto st = float2(generated.x(), generated.y());
+        auto st = float2(texcoord.x(), texcoord.y());
         st = modStage(st, offsetPos, texMatrix0, texMatrix1, twoPi);
         st = modStage(st, offsetPos, texMatrix2, texMatrix3, twoPi);
         st = modStage(st, offsetPos, texMatrix4, texMatrix5, twoPi);
