@@ -144,6 +144,11 @@ struct Backend
     unsigned int boundColor = 0;
     unsigned int boundDepth = 0;
 
+    // the depth copies (5e), by target signature
+    std::unique_ptr<DepthCopyProgram> depthCopyProgram;
+    std::optional<ShaderLibrary> depthCopyLibrary;
+    std::unordered_map<int, std::unique_ptr<RenderPipeline>> depthCopyPipelines;
+
     std::unique_ptr<BlitProgram> blitProgram;
     std::optional<ShaderLibrary> blitLibrary;
     std::unique_ptr<RenderPipeline> blitPipeline;
@@ -206,8 +211,11 @@ int variantBitsFor(int program, int variant)
 {
     switch (program)
     {
-        case QEACP_PROGRAM_GENERIC: return variant & 0x1f;
-        case QEACP_PROGRAM_LIGHTALL: return variant & 0x1fff;
+        case QEACP_PROGRAM_GENERIC: return variant & 0x3f;
+        case QEACP_PROGRAM_LIGHTALL: return variant & 0x7fff;
+        case QEACP_PROGRAM_SHADOWMASK:
+            return variant
+                   & (QEACP_SHADOWMASK_FILTER | QEACP_SHADOWMASK_FILTER2 | QEACP_SHADOWMASK_CASCADE);
         case QEACP_PROGRAM_FOGPASS:
             return variant & (QEACP_FOG_DEFORM | QEACP_FOG_VERTEXANIM | QEACP_FOG_BONEANIM);
         case QEACP_PROGRAM_DLIGHT: return variant & QEACP_DLIGHT_DEFORM;
@@ -218,10 +226,13 @@ int variantBitsFor(int program, int variant)
     }
 }
 
-// fogpass samples nothing, so it has one variant per bit set, not four
+// fogpass samples nothing, so it has one variant per bit set, not four, and
+// shadowmask's samplers are fixed (5e)
 int samplingBitsFor(int program, int sampling)
 {
-    return program == QEACP_PROGRAM_FOGPASS ? 0 : (sampling & 3);
+    return (program == QEACP_PROGRAM_FOGPASS || program == QEACP_PROGRAM_SHADOWMASK)
+               ? 0
+               : (sampling & 3);
 }
 
 std::uint32_t programKey(int program, int variant, int sampling)
@@ -258,6 +269,9 @@ ProgramVariant& variantFor(int program, int variantBits, int samplingBits)
                 break;
             case QEACP_PROGRAM_CALCLEVELS:
                 variant.program = std::make_unique<CalcLevelsProgram>(bits, sampling);
+                break;
+            case QEACP_PROGRAM_SHADOWMASK:
+                variant.program = std::make_unique<ShadowMaskProgram>(bits);
                 break;
             default:
                 variant.program = std::make_unique<TextureColorProgram>(sampling);
@@ -437,6 +451,9 @@ bool ensureTarget()
     descriptor.format = TextureFormat::BGRA8Unorm;
     descriptor.renderTarget = true;
     descriptor.depth = true;
+    // 5e: with r_hdr 0 and no MSAA the view's depth is the window's, copied
+    // out for the sun's shadow mask (RHI_CopyFramebufferToTexture)
+    descriptor.sampleableDepth = true;
 
     auto target = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
 
@@ -1048,8 +1065,8 @@ Render targets (5d)
 -----------------------------------------------------------------------------
 */
 
-extern "C" void
-    QEacpR_TextureDefineTarget(unsigned int id, int width, int height, int format, int samples)
+extern "C" void QEacpR_TextureDefineTarget(
+    unsigned int id, int width, int height, int format, int samples, int sampleableDepth)
 {
     if (id == 0 || width < 1 || height < 1)
         return;
@@ -1067,6 +1084,9 @@ extern "C" void
     descriptor.renderTarget = true;
     descriptor.depth = true;
     descriptor.sampleCount = samples > 1 ? samples : 1;
+    descriptor.sampleableDepth =
+        sampleableDepth != 0
+        && (descriptor.sampleCount == 1 || Device::shared().supportsMultisampledSampleableDepth());
 
     auto& slot = backend.textures[id];
     slot = TextureSlot {};
@@ -1189,6 +1209,107 @@ extern "C" void QEacpR_BlitTarget(unsigned int src,
     backend.pass->draw(6);
 
     applyViewport();
+}
+
+extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsigned int dstDepth)
+{
+    if (!backend.frame)
+        return;
+
+    const unsigned int wasColor = backend.boundColor;
+    const unsigned int wasDepth = backend.boundDepth;
+
+    const Texture* source = nullptr;
+
+    if (src == 0)
+        source = ensureTarget() ? backend.target.get() : nullptr;
+    else if (auto* slot = targetSlot(src))
+        source = slot->texture.get();
+
+    QEacpR_BindTarget(dstColor, dstDepth);
+
+    BoundTarget target;
+
+    if (!source || !source->hasSampleableDepth() || !boundTarget(target))
+    {
+        QEacpR_BindTarget(wasColor, wasDepth);
+        return;
+    }
+
+    // the source's plane was drawn by a pass that has ended (the bind ended
+    // it), and must not be the plane this pass writes
+    const Texture* written = target.depthTexture ? target.depthTexture : target.texture;
+
+    if (source == written || source->width() != target.width || source->height() != target.height)
+    {
+        QEacpR_BindTarget(wasColor, wasDepth);
+        return;
+    }
+
+    if (!backend.depthCopyProgram)
+        backend.depthCopyProgram = std::make_unique<DepthCopyProgram>();
+
+    if (!backend.depthCopyLibrary)
+        backend.depthCopyLibrary.emplace(Device::shared(), backend.depthCopyProgram->source());
+
+    auto& pipeline = backend.depthCopyPipelines[target.signature];
+
+    if (!pipeline)
+    {
+        auto descriptor = RenderPipelineDescriptor {};
+        descriptor.library = &*backend.depthCopyLibrary;
+        descriptor.vertexLayout = backend.depthCopyProgram->vertexLayout();
+        descriptor.colorFormat = target.format;
+        descriptor.sampleCount = target.samples;
+        descriptor.colorWriteMask.red = false;
+        descriptor.colorWriteMask.green = false;
+        descriptor.colorWriteMask.blue = false;
+        descriptor.colorWriteMask.alpha = false;
+        descriptor.depth = true;
+        descriptor.depthCompare = CompareFunction::Always;
+        descriptor.depthWrite = true;
+
+        pipeline = std::make_unique<RenderPipeline>(Device::shared(), descriptor);
+
+        if (!pipeline->isValid())
+            pipeline.reset();
+    }
+
+    // every texel is written, so the plane is cleared on the way in rather
+    // than loaded
+    *target.depthValid = false;
+
+    if (!pipeline || !beginPass(false, nullptr, true))
+    {
+        QEacpR_BindTarget(wasColor, wasDepth);
+        return;
+    }
+
+    const BlitVertex quad[6] = {
+        {{-1.f, -1.f}, {0.f, 1.f}},
+        {{1.f, -1.f}, {1.f, 1.f}},
+        {{1.f, 1.f}, {1.f, 0.f}},
+        {{-1.f, -1.f}, {0.f, 1.f}},
+        {{1.f, 1.f}, {1.f, 0.f}},
+        {{-1.f, 1.f}, {0.f, 0.f}},
+    };
+
+    auto& program = *backend.depthCopyProgram;
+    program.source = *source;
+
+    // the whole plane: neither the viewport nor the scissor cuts it
+    backend.pass->setViewport(
+        Graphics::Rect {0.f, 0.f, (float) target.width, (float) target.height}, 0.f, 1.f);
+    backend.pass->clearScissorRect();
+    backend.pass->setPipeline(*pipeline);
+    backend.pass->setVertexBuffer(backend.vertexStream->write(quad, sizeof(quad)));
+    program.bindTextures(*backend.pass);
+    backend.pass->draw(6);
+
+    applyViewport();
+    applyScissor();
+
+    QEacpR_BindTarget(wasColor, wasDepth);
 }
 
 extern "C" void QEacpR_GenerateMipmaps(unsigned int id)
@@ -1425,6 +1546,20 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             program.normalMap = textureFor(draw->textures[QEACP_TEXTURE_NORMAL]);
             program.deluxeMap = textureFor(draw->textures[QEACP_TEXTURE_DELUXE]);
             program.specularMap = textureFor(draw->textures[QEACP_TEXTURE_SPECULAR]);
+            program.primaryLightOrigin = asFloat4(draw->primaryLightOrigin);
+            program.primaryLightColor = asFloat4(draw->primaryLightColor);
+            program.primaryLightAmbient = asFloat4(draw->primaryLightAmbient);
+            program.fbufScale = asFloat4(draw->fbufScale);
+            {
+                auto& mask = textureFor(draw->textures[QEACP_TEXTURE_SHADOWMAP]);
+
+                // the mask is not the target this draws into (GL's feedback loop)
+                if (&mask == target.texture)
+                    return;
+
+                program.shadowMask = mask;
+            }
+
             bindAnimation(
                 program, *draw, geometry, QEACP_LIGHTALL_VERTEXANIM, QEACP_LIGHTALL_BONEANIM);
             break;
@@ -1481,6 +1616,52 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             program.texFlip = asFloat4(draw->texFlip);
             program.invTexRes = asFloat4(draw->invTexRes);
             program.image = diffuse;
+            break;
+        }
+
+        case QEACP_PROGRAM_SHADOWMASK:
+        {
+            auto& program = static_cast<ShadowMaskProgram&>(*variant.program);
+
+            // the planes it samples: each a sampleable target's, none the one
+            // drawn into; a cascade the variant does not read stays unbound
+            Uniform<TextureDepth2D>* planes[QEACP_DEPTH_COUNT] = {&program.screenDepth,
+                                                                  &program.shadowMap1,
+                                                                  &program.shadowMap2,
+                                                                  &program.shadowMap3,
+                                                                  &program.shadowMap4};
+            const int needed = (draw->variant & QEACP_SHADOWMASK_CASCADE) ? QEACP_DEPTH_COUNT : 2;
+
+            for (int k = 0; k < QEACP_DEPTH_COUNT; k++)
+            {
+                const Texture* plane = nullptr;
+
+                if (auto* slot = targetSlot(draw->depthTextures[k]))
+                    plane = slot->texture.get();
+
+                if (k >= needed)
+                {
+                    // bindTextures binds every member that holds a target
+                    planes[k]->value = nullptr;
+                    continue;
+                }
+
+                if (!plane || !plane->hasSampleableDepth() || plane == target.texture)
+                    return;
+
+                *planes[k] = *plane;
+            }
+
+            program.shadowMvp1 = asFloat4x4(draw->shadowMvp[0]);
+            program.shadowMvp2 = asFloat4x4(draw->shadowMvp[1]);
+            program.shadowMvp3 = asFloat4x4(draw->shadowMvp[2]);
+            program.shadowMvp4 = asFloat4x4(draw->shadowMvp[3]);
+            program.viewOrigin = asFloat4(draw->viewOrigin);
+            program.viewForward = asFloat4(draw->viewForward);
+            program.viewLeft = asFloat4(draw->viewLeft);
+            program.viewUp = asFloat4(draw->viewUp);
+            program.viewInfo = asFloat4(draw->viewInfo);
+            program.shadowInfo = asFloat4(draw->shadowInfo);
             break;
         }
 

@@ -40,6 +40,8 @@
 
 #include <eacp/GPU/GPU.h>
 
+#include <optional>
+
 namespace QEACP::Shaders
 {
 using namespace eacp;
@@ -96,7 +98,27 @@ struct GenericProgram final : ShaderProgram
             position = deformPosition(
                 position, normal, st0, deform, deformParams, DeformDialect::Generic);
 
-        setPosition(modelViewProjection * float4(position, 1.f));
+        if (variant & QEACP_GENERIC_DEPTHCLAMP)
+        {
+            // 5e: GL_DEPTH_CLAMP, which eacp pipelines lack (G1). The vertex
+            // sits mid-volume in z, so nothing is clipped by the near or far
+            // plane, and the fragment writes its own depth, z / w clamped to
+            // [0, 1]: exactly what the clamp does (clip z and w are both
+            // interpolated perspective-correct, so their ratio is the depth
+            // the rasterizer would have made). The sun's cascades only: their
+            // depth range is [0, 1] and they draw no polygon offset (only
+            // SS_OPAQUE surfaces are depth-filled), which a written depth
+            // would lose.
+            auto clip = modelViewProjection * float4(position, 1.f);
+            auto clipDepth = varying(float2(clip.z(), clip.w()));
+
+            setPosition(float4(clip.xy(), clip.w() * 0.5f, clip.w()));
+            setFragmentDepth(clamp(clipDepth.x() / clipDepth.y(), 0.f, 1.f));
+        }
+        else
+        {
+            setPosition(modelViewProjection * float4(position, 1.f));
+        }
 
         auto texcoord = genTexCoords(
             st0, st1, position, normal, tcGen, tcGenVector0, tcGenVector1, localViewOrigin);
@@ -193,6 +215,7 @@ struct LightAllProgram final : ShaderProgram
         normalMap.sampling = samplingFor(sampling);
         deluxeMap.sampling = lightmapSampling();
         specularMap.sampling = samplingFor(sampling);
+        shadowMask.sampling = lightmapSampling(); // linear, clamped: the same configuration
         compile();
     }
 
@@ -359,6 +382,32 @@ struct LightAllProgram final : ShaderProgram
 
         N = normalize(N);
 
+        // 5e: the sun (LIGHTDEF_USE_SHADOWMAP). The mask the shadowmask pass
+        // drew is read at the fragment's own pixel: r_FBufScale over GL's
+        // gl_FragCoord, which needs no flip here since the mask and this
+        // fragment are both the eacp target's rows. Surfaces facing away are
+        // always shadowed; SHADOWMAP_MODULATE (r_sunlightMode 1) darkens the
+        // light down to the ambient by it.
+        const bool sun = has(QEACP_LIGHTALL_SHADOWMAP);
+        const bool modulate = sun && !has(QEACP_LIGHTALL_PRIMARYLIGHT);
+
+        std::optional<Float3> sunDir;
+        std::optional<Float> shadowValue;
+
+        if (sun)
+        {
+            sunDir = varying(primaryLightOrigin.xyz() - position * primaryLightOrigin.w());
+
+            auto value = sample(shadowMask, fragmentCoordinate().xy() * fbufScale.xy()).x();
+            value = value * clamp(dot(N, *sunDir), 0.f, 1.f);
+
+            if (modulate)
+                lightColor =
+                    lightColor * (value * (1.f - primaryLightAmbient.x()) + primaryLightAmbient.x());
+
+            shadowValue = value;
+        }
+
         auto ambientColor = lightColor;
 
         if (vector)
@@ -418,6 +467,25 @@ struct LightAllProgram final : ShaderProgram
 
         auto result = lightColor * reflectance * (attenuation * NL) + ambientColor * diffuseRgb;
 
+        // 5e: the sun's own term (USE_PRIMARY_LIGHT || SHADOWMAP_MODULATE):
+        // its specular, and with the primary light its diffuse too (modulated
+        // shadow maps leave the diffuse to the lightmap), through the mask
+        if (sun)
+        {
+            auto L2 = *sunDir;
+            auto NL2 = clamp(dot(N, L2), 0.f, 1.f);
+            auto H2 = normalize(L2 + E);
+            auto EH2 = clamp(dot(E, H2), 0.f, 1.f);
+            auto NH2 = clamp(dot(N, H2), 0.f, 1.f);
+
+            auto sunReflectance = calcSpecular(specularRgb, NH2, EH2, roughness);
+
+            if (!modulate)
+                sunReflectance = sunReflectance + diffuseRgb;
+
+            result = result + primaryLightColor.xyz() * *shadowValue * sunReflectance * NL2;
+        }
+
         if (pbr)
             result = sqrt(result);
 
@@ -453,6 +521,11 @@ struct LightAllProgram final : ShaderProgram
     Uniform<Float4> animation;          // 5c: qeacpDraw_t's
     Uniform<InputBuffer> vertexData;    // 5c: the frames or the skin
     Uniform<InputBuffer> bones;         // 5c
+    Uniform<Float4> primaryLightOrigin; // 5e: the sun's direction (w 0)
+    Uniform<Float4> primaryLightColor;
+    Uniform<Float4> primaryLightAmbient;
+    Uniform<Float4> fbufScale;          // r_FBufScale
+    Uniform<Texture2D> shadowMask;      // 5e: tr.screenShadowImage
 
     EACP_SHADER(modelViewProjection,
                 modelMatrix,
@@ -480,7 +553,12 @@ struct LightAllProgram final : ShaderProgram
                 specularMap,
                 animation,
                 vertexData,
-                bones)
+                bones,
+                primaryLightOrigin,
+                primaryLightColor,
+                primaryLightAmbient,
+                fbufScale,
+                shadowMask)
 };
 
 // fogpass_vp.glsl / fogpass_fp.glsl

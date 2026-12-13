@@ -86,6 +86,7 @@ QEACP_CHECK( tblightmap, (int)QEACP_TEXTURE_LIGHTMAP == (int)TB_LIGHTMAP );
 QEACP_CHECK( tbnormal, (int)QEACP_TEXTURE_NORMAL == (int)TB_NORMALMAP );
 QEACP_CHECK( tbdeluxe, (int)QEACP_TEXTURE_DELUXE == (int)TB_DELUXEMAP );
 QEACP_CHECK( tbspecular, (int)QEACP_TEXTURE_SPECULAR == (int)TB_SPECULARMAP );
+QEACP_CHECK( tbshadowmap, (int)QEACP_TEXTURE_SHADOWMAP == (int)TB_SHADOWMAP );
 
 /*
 ====================================================================
@@ -117,6 +118,9 @@ typedef struct {
 	GLuint		depthOwner;
 	qboolean	renderTarget;	// defined as a target (an FBO's colour attachment or renderbuffer)
 	int			samples;
+	qboolean	sampleDepth;	// 5e: its depth plane is read later (it holds a depth image, or an
+								// FBO's depth renderbuffer that a depth blit reads), so it is
+								// made with sampleableDepth
 	byte		*shadow;		// a small texture's level 0 as last uploaded, for when it
 	int			shadowBytes;	// becomes a target and is made again (the 1x1 levels images)
 } eacpTexture_t;
@@ -232,6 +236,14 @@ static struct {
 	int				vertexAnimDraws;
 	int				boneAnimDraws;
 	int				flareTests;
+
+	// 5e
+	qboolean		depthClamp;			// RHI_SetDepthClamp: a VPF_DEPTHCLAMP view (the sun's cascades)
+	GLuint			boundColor;			// what QEacpR_BindTarget was last given (0: the frame target),
+	GLuint			boundDepth;			// for the depth copy out of the bound framebuffer
+	int				depthClampDraws;
+	int				shadowMaskDraws;
+	int				depthCopies;
 } eacp;
 
 /*
@@ -253,11 +265,17 @@ void RHI_InitCapabilities( void )
 	glConfig.textureCompression = TC_NONE;
 
 	// What the backend does not do (yet), said the way tr_extensions.c says
-	// a driver lacks it, so the renderer takes the paths that need none of it:
-	// no depth clamp or depth-only targets (shadow maps, 5e). FBOs are on
-	// (below); GPU skinning (glslMaxAnimatedBones) is r_eacpGpuAnimation's,
-	// below.
+	// a driver lacks it, so the renderer takes the paths that need none of it.
+	// FBOs are on (below); GPU skinning (glslMaxAnimatedBones) is
+	// r_eacpGpuAnimation's, below.
 	Com_Memset( &glRefConfig, 0, sizeof( glRefConfig ) );
+
+	// 5e: depth clamp, which the sun's cascades ask for around their depth
+	// fill (VPF_DEPTHCLAMP) and which every GL 3.2 driver has, so GL draws
+	// them with it; without it R_RenderSunShadowMaps would pull each
+	// cascade's near plane 8192 units back instead. eacp pipelines have no
+	// depth clamp (G1): the generic program does it (QEACP_GENERIC_DEPTHCLAMP).
+	glRefConfig.depthClamp = qtrue;
 
 	// FBOs (5d): render targets, float ones, multisampled ones and blits
 	// between them, so HDR, the tonemap and auto-exposure, MSAA and the depth
@@ -278,18 +296,17 @@ void RHI_InitCapabilities( void )
 	glRefConfig.vaoCacheGlIndexSize = sizeof( unsigned int );
 	glRefConfig.memInfo = MI_NONE;
 
-	// What needs more than the FBOs stays off until its step: sun shadows
-	// (shadowfill, shadowmask, depth clamp: 5e), SSAO, cubemaps, sun rays
-	// (an occlusion query) and projected shadows (5f). These are latched or
-	// read per frame; forced here, before the images and programs they
-	// would ask for are made. r_sunlightMode stays: it also decides how
-	// shader stages collapse (tr_shader.c), which GL does with it on; a map
-	// with a q3gl2_sun still casts no sun shadows (they are drawn by
-	// programs this backend skips, and lightall ignores the shadow map).
-	ri.Cvar_Set( "r_forceSun", "0" );
+	// What needs more than the FBOs stays off until its step: SSAO, cubemaps,
+	// sun rays (an occlusion query) and projected shadows (5f). These are
+	// latched or read per frame; forced here, before the images and programs
+	// they would ask for are made. Sun shadows are drawn since 5e (a
+	// q3gl2_sun, or r_forceSun): the cascades by the depth prepass's programs,
+	// the mask by shadowmask, the light by lightall. Not their depth blur
+	// (r_shadowBlur, off by default): its programs are SSAO's (5f).
 	ri.Cvar_Set( "r_ssao", "0" );
 	ri.Cvar_Set( "r_cubeMapping", "0" );
 	ri.Cvar_Set( "r_drawSunRays", "0" );
+	ri.Cvar_Set( "r_shadowBlur", "0" );
 
 	if ( r_shadows->integer == 4 )
 		ri.Cvar_Set( "r_shadows", "1" );
@@ -362,6 +379,7 @@ void RHI_SetDefaultState( void )
 	eacp.cull = QEACP_CULL_NONE;
 	eacp.polygonOffset = qfalse;
 	eacp.colorMask = 0xf;
+	eacp.depthClamp = qfalse;
 
 	eacp.clearColor[0] = eacp.clearColor[1] = eacp.clearColor[2] = 0.0f;
 	eacp.clearColor[3] = 1.0f;
@@ -401,6 +419,8 @@ void RHI_PrintMemInfo( void )
 	ri.Printf( PRINT_ALL, "eacp: %d draws vertex-animated and %d skinned on the GPU (r_eacpGpuAnimation %d), "
 		"%d flare depth tests by occlusion query\n",
 		eacp.vertexAnimDraws, eacp.boneAnimDraws, eacp.gpuAnimation ? eacp.gpuAnimation->integer : 0, eacp.flareTests );
+	ri.Printf( PRINT_ALL, "eacp: %d depth-clamped draws (sun cascades), %d shadow mask draws, %d depth copies\n",
+		eacp.depthClampDraws, eacp.shadowMaskDraws, eacp.depthCopies );
 }
 
 /*
@@ -501,7 +521,9 @@ void RHI_SetDepthRange( double zNear, double zFar )
 
 void RHI_SetDepthClamp( qboolean enable )
 {
-	// only the FBO shadow paths ask
+	// 5e: around the depth fill of a VPF_DEPTHCLAMP view (the sun's cascades);
+	// the draws in between get QEACP_GENERIC_DEPTHCLAMP (RHI_DrawIndexed)
+	eacp.depthClamp = enable;
 }
 
 void RHI_SetOverdrawStencil( qboolean enable )
@@ -576,7 +598,7 @@ static void EacpTextureEnsure( GLuint texture, eacpTexture_t *t )
 
 	if ( t->renderTarget )
 	{
-		QEacpR_TextureDefineTarget( texture, t->width, t->height, t->format, t->samples );
+		QEacpR_TextureDefineTarget( texture, t->width, t->height, t->format, t->samples, t->sampleDepth );
 
 		// what was uploaded before it became one (FBO_Init attaches the 1x1
 		// levels images after R_CreateImage filled them)
@@ -650,6 +672,73 @@ static GLuint EacpTargetEnsure( GLuint texture, int samples )
 
 	EacpTextureEnsure( texture, t );
 	return texture;
+}
+
+/*
+** EacpWantDepthSampling
+**
+** 5e: target `texture`'s depth plane is going to be read (it holds a depth
+** image, or an FBO's depth renderbuffer that a depth blit copies), so it is
+** made with sampleableDepth: at its first use, or again at its next one if it
+** was made without. FBO_Init attaches everything before anything draws, so
+** in practice nothing is made twice.
+*/
+static void EacpWantDepthSampling( GLuint texture )
+{
+	eacpTexture_t *t = EacpTexture( texture );
+
+	if ( !t || t->sampleDepth )
+		return;
+
+	t->sampleDepth = qtrue;
+
+	if ( t->renderTarget && t->defined )
+		t->defined = qfalse;
+}
+
+/*
+** EacpDepthPlane
+**
+** The target holding depth image `image`'s plane, for sampling it or copying
+** into it (5e): the target it was first attached beside, or, for a depth
+** image no FBO draws into (tr.renderDepthImage when there is no render FBO, a
+** glCopyTexSubImage2D destination), a target of its own: the image's own slot
+** as an RGBA8 target whose colour plane nothing reads, the way GL's
+** depth-only FBOs carry a dummy colour renderbuffer (plan.md G40). 0 if it is
+** not a depth image or cannot be one.
+*/
+static GLuint EacpDepthPlane( GLuint image )
+{
+	eacpTexture_t *d = EacpTexture( image );
+
+	if ( !d || !d->depthImage || d->width <= 0 || d->height <= 0 )
+		return 0;
+
+	if ( d->depthOwner && d->depthOwner != image )
+	{
+		EacpWantDepthSampling( d->depthOwner );
+		return EacpTargetEnsure( d->depthOwner, 1 );
+	}
+
+	// a plane of its own
+	d->depthOwner = image;
+
+	if ( !d->defined )
+	{
+		QEacpR_TextureDefineTarget( image, d->width, d->height, QEACP_FORMAT_RGBA8, 1, 1 );
+		d->sampleDepth = qtrue;
+		d->defined = qtrue;
+	}
+
+	return image;
+}
+
+// What a view reads of its depth after the prepass (5e): the sun's shadow
+// mask, and SSAO (5f; forced off). The copies that feed them (the MSAA depth
+// resolve, the direct-to-window copy) are skipped when nothing will read them.
+static qboolean EacpViewDepthIsRead( void )
+{
+	return ( r_sunlightMode->integer && ( backEnd.viewParms.flags & VPF_USESUNLIGHT ) ) || r_ssao->integer;
 }
 
 static byte *EacpScratchPixels( int bytes )
@@ -990,9 +1079,26 @@ void RHI_CopyFramebufferToTexture( GLuint texture, GLenum target, int level,
 {
 	// Two callers: the depth prepass copying the window's depth into
 	// tr.renderDepthImage when there is no render FBO (r_hdr 0 without MSAA),
-	// read only by SSAO and the sun's shadow mask (5e/5f), and the projected
-	// shadows without FBOs, which this backend never is. Depth is not a
-	// texture here (a depth image is a target's plane).
+	// read by the sun's shadow mask (5e) and SSAO (5f), and the projected
+	// shadows without FBOs, which this backend never is. Only the first is
+	// done: the whole plane of the bound framebuffer (the window, there) into
+	// the depth image's plane (EacpDepthPlane), when something will read it.
+	eacpTexture_t *t = EacpTexture( texture );
+	GLuint plane;
+
+	if ( !t || !t->depthImage || target != GL_TEXTURE_2D || level != 0 || !EacpViewDepthIsRead() )
+		return;
+
+	if ( dstX || dstY || srcX || srcY || width != t->width || height != t->height )
+		return;
+
+	plane = EacpDepthPlane( texture );
+
+	if ( !plane )
+		return;
+
+	QEacpR_CopyDepth( eacp.boundDepth ? eacp.boundDepth : eacp.boundColor, plane, plane );
+	eacp.depthCopies++;
 }
 
 void RHI_SetTextureFilter( GLuint texture, GLenum target, int minFilter, int magFilter )
@@ -2040,10 +2146,27 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 			return qtrue;
 		}
 
-		// the parallax and sun-shadow bits are drawn without (5e/5f): the
-		// first needs r_parallaxMapping, the second a sun and the FBOs
+		// the parallax bit is drawn without (5f: r_parallaxMapping)
 		draw->program = QEACP_PROGRAM_LIGHTALL;
 		draw->variant = EacpLightallVariant( defs );
+
+		// 5e: the main view under the sun (VPF_USESUNLIGHT), with the
+		// screen-space shadow mask on TB_SHADOWMAP; lightall_fp reads it only
+		// where it does normal and specular lighting (not USE_FAST_LIGHT)
+		if ( ( defs & LIGHTDEF_USE_SHADOWMAP ) && r_sunlightMode->integer && !( draw->variant & QEACP_LIGHTALL_FASTLIGHT ) )
+		{
+			draw->variant |= QEACP_LIGHTALL_SHADOWMAP;
+
+			if ( r_sunlightMode->integer == 2 )
+				draw->variant |= QEACP_LIGHTALL_PRIMARYLIGHT;
+
+			EacpCopy4( draw->primaryLightOrigin, EacpUniform( sp, UNIFORM_PRIMARYLIGHTORIGIN ), 4, 0.0f );
+			EacpCopy4( draw->primaryLightColor, EacpUniform( sp, UNIFORM_PRIMARYLIGHTCOLOR ), 3, 0.0f );
+			EacpCopy4( draw->primaryLightAmbient, EacpUniform( sp, UNIFORM_PRIMARYLIGHTAMBIENT ), 3, 0.0f );
+			draw->fbufScale[0] = 1.0f / (float)glConfig.vidWidth;
+			draw->fbufScale[1] = 1.0f / (float)glConfig.vidHeight;
+			draw->textures[QEACP_TEXTURE_SHADOWMAP] = eacp.boundTextures[TB_SHADOWMAP];
+		}
 
 		Com_Memcpy( draw->modelMatrix, EacpUniform( sp, UNIFORM_MODELMATRIX ), sizeof( draw->modelMatrix ) );
 		EacpCopy4( draw->viewOrigin, EacpUniform( sp, UNIFORM_VIEWORIGIN ), 3, 0.0f );
@@ -2127,6 +2250,40 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 		draw->variant = ( r_pbr->integer ? QEACP_CALCLEVELS_PBR : 0 )
 			| ( sp == &tr.calclevels4xShader[0] ? QEACP_CALCLEVELS_FIRSTPASS : 0 );
 		EacpCopy4( draw->invTexRes, EacpUniform( sp, UNIFORM_INVTEXRES ), 2, 0.0f );
+		return qtrue;
+	}
+
+	// 5e: the sun's screen-space shadow mask (RB_DrawSurfs, after the depth
+	// prepass): the view's depth on TB_COLORMAP and the cascades on
+	// TB_SHADOWMAP..4, all depth images, so the targets holding their planes
+	if ( sp == &tr.shadowmaskShader )
+	{
+		static const int units[QEACP_DEPTH_COUNT] = { TB_COLORMAP, TB_SHADOWMAP, TB_SHADOWMAP2, TB_SHADOWMAP3, TB_SHADOWMAP4 };
+		const qboolean cascade = r_shadowCascadeZFar->integer != 0;
+		int k;
+
+		draw->program = QEACP_PROGRAM_SHADOWMASK;
+		draw->variant = ( r_shadowFilter->integer >= 1 ? QEACP_SHADOWMASK_FILTER : 0 )
+			| ( r_shadowFilter->integer >= 2 ? QEACP_SHADOWMASK_FILTER2 : 0 )
+			| ( cascade ? QEACP_SHADOWMASK_CASCADE : 0 );
+
+		for ( k = 0; k < QEACP_DEPTH_COUNT; k++ )
+		{
+			if ( k > QEACP_DEPTH_CASCADE1 && !cascade )
+				break;
+
+			draw->depthTextures[k] = EacpDepthPlane( eacp.boundTextures[units[k]] );
+		}
+
+		for ( k = 0; k < 4; k++ )
+			Com_Memcpy( draw->shadowMvp[k], EacpUniform( sp, UNIFORM_SHADOWMVP + k ), sizeof( draw->shadowMvp[k] ) );
+
+		EacpCopy4( draw->viewOrigin, EacpUniform( sp, UNIFORM_VIEWORIGIN ), 3, 0.0f );
+		EacpCopy4( draw->viewForward, EacpUniform( sp, UNIFORM_VIEWFORWARD ), 3, 0.0f );
+		EacpCopy4( draw->viewLeft, EacpUniform( sp, UNIFORM_VIEWLEFT ), 3, 0.0f );
+		EacpCopy4( draw->viewUp, EacpUniform( sp, UNIFORM_VIEWUP ), 3, 0.0f );
+		EacpCopy4( draw->viewInfo, EacpUniform( sp, UNIFORM_VIEWINFO ), 4, 0.0f );
+		draw->shadowInfo[0] = 2.0f / r_shadowMapSize->value;
 		return qtrue;
 	}
 
@@ -2257,7 +2414,22 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	for ( k = 0; k < 4; k++ )
 		draw.mvp[k * 4 + 2] = 0.5f * ( draw.mvp[k * 4 + 2] + draw.mvp[k * 4 + 3] );
 
-	draw.textures[QEACP_TEXTURE_DIFFUSE] = draw.program == QEACP_PROGRAM_FOGPASS ? 0 : eacp.boundTextures[TB_DIFFUSEMAP];
+	// 5e: a depth-fill draw of the sun's cascades, clamped as GL's depth clamp
+	// would (the prepass draws with the generic programs only: lightall stages
+	// with no light type)
+	if ( eacp.depthClamp && draw.program == QEACP_PROGRAM_GENERIC )
+	{
+		draw.variant |= QEACP_GENERIC_DEPTHCLAMP;
+		eacp.depthClampDraws++;
+	}
+
+	if ( draw.program == QEACP_PROGRAM_SHADOWMASK )
+		eacp.shadowMaskDraws++;
+
+	// fogpass samples nothing, and shadowmask's TB_COLORMAP is a depth image
+	// (draw.depthTextures)
+	draw.textures[QEACP_TEXTURE_DIFFUSE] = ( draw.program == QEACP_PROGRAM_FOGPASS || draw.program == QEACP_PROGRAM_SHADOWMASK )
+		? 0 : eacp.boundTextures[TB_DIFFUSEMAP];
 	t = EacpTexture( draw.textures[QEACP_TEXTURE_DIFFUSE] );
 
 	if ( t && t->defined )
@@ -2509,8 +2681,13 @@ void RHI_FramebufferCreateBuffer( FBO_t *fbo, int format, int index, int multisa
 	if ( EacpIsDepthFormat( format ) || format == GL_STENCIL_INDEX8 )
 	{
 		// a depth (or packed depth-stencil) renderbuffer is the colour
-		// target's own plane; stencil alone is r_measureOverdraw's
+		// target's own plane; stencil alone is r_measureOverdraw's. 5e: its
+		// plane may be blitted out (the MSAA tr.renderFbo's depth resolve),
+		// which reads it, so it is sampleable
 		f->depthBuffer = qtrue;
+
+		if ( f->color )
+			EacpWantDepthSampling( f->color );
 		return;
 	}
 
@@ -2544,7 +2721,12 @@ void RHI_FramebufferCreateBuffer( FBO_t *fbo, int format, int index, int multisa
 	fbo->colorFormat = format;
 
 	if ( index == 0 )
+	{
 		f->color = fbo->colorBuffers[index];
+
+		if ( f->depthBuffer || f->depthImage )
+			EacpWantDepthSampling( f->color );
+	}
 }
 
 void RHI_FramebufferAttachImage( FBO_t *fbo, image_t *image, GLenum attachment, GLuint cubemapside )
@@ -2564,9 +2746,14 @@ void RHI_FramebufferAttachImage( FBO_t *fbo, image_t *image, GLenum attachment, 
 
 		f->depthImage = image->texnum;
 
-		// the first target it is attached beside owns its plane
+		// the first target it is attached beside owns its plane, which (5e)
+		// is sampleable: a depth image is there to be read (the sun's
+		// cascades, the view's depth under the shadow mask)
 		if ( d && !d->depthOwner && f->color )
+		{
 			d->depthOwner = f->color;
+			EacpWantDepthSampling( f->color );
+		}
 
 		return;
 	}
@@ -2576,31 +2763,48 @@ void RHI_FramebufferAttachImage( FBO_t *fbo, image_t *image, GLenum attachment, 
 		f->color = image->texnum;
 }
 
+// QEacpR_BindTarget, remembered (5e: the depth copy reads the bound
+// framebuffer's plane)
+static void EacpBindTarget( GLuint color, GLuint depth )
+{
+	eacp.boundColor = color;
+	eacp.boundDepth = depth;
+	QEacpR_BindTarget( color, depth );
+}
+
 void RHI_BindFramebuffer( FBO_t *fbo )
 {
 	GLuint color, depth;
 
 	if ( fbo && EacpFboTarget( fbo, &color, &depth ) )
-		QEacpR_BindTarget( color, depth );
+		EacpBindTarget( color, depth );
 	else
-		QEacpR_BindTarget( 0, 0 );
+		EacpBindTarget( 0, 0 );
 }
 
 void RHI_BlitFramebuffer( const FBO_t *src, ivec4_t srcBox, const FBO_t *dst, ivec4_t dstBox, int buffers, int filter )
 {
-	GLuint srcColor = 0, srcDepth, dstColor = 0, dstDepth = 0;
+	GLuint srcColor = 0, srcDepth = 0, dstColor = 0, dstDepth = 0;
+	const qboolean srcOk = !src || EacpFboTarget( src, &srcColor, &srcDepth );
+	const qboolean dstOk = !dst || EacpFboTarget( dst, &dstColor, &dstDepth );
 
-	// colour only: the depth blits are the MSAA depth resolve (for SSAO, the
-	// sun's shadow mask and the flares' readback, none of which runs here)
-	if ( ( buffers & GL_COLOR_BUFFER_BIT )
-		&& ( !src || EacpFboTarget( src, &srcColor, &srcDepth ) )
-		&& ( !dst || EacpFboTarget( dst, &dstColor, &dstDepth ) ) )
-	{
+	if ( ( buffers & GL_COLOR_BUFFER_BIT ) && srcOk && dstOk )
 		QEacpR_BlitTarget( srcColor, srcBox, dstColor, dstDepth, dstBox, filter == GL_LINEAR );
+
+	// 5e: depth, the MSAA depth resolve (tr.renderFbo into tr.msaaResolveFbo
+	// after the depth prepass), read by the sun's shadow mask and SSAO through
+	// tr.renderDepthImage: whole planes of one size, as the engine blits them,
+	// skipped when nothing will read it
+	if ( ( buffers & GL_DEPTH_BUFFER_BIT ) && srcOk && dstOk && EacpViewDepthIsRead()
+		&& srcBox[0] == 0 && srcBox[1] == 0 && dstBox[0] == 0 && dstBox[1] == 0
+		&& srcBox[2] == dstBox[2] && srcBox[3] == dstBox[3] )
+	{
+		QEacpR_CopyDepth( srcDepth ? srcDepth : srcColor, dstColor, dstDepth );
+		eacp.depthCopies++;
 	}
 
 	// glBlitFramebuffer leaves the window bound (FBO_FastBlit says so)
-	QEacpR_BindTarget( 0, 0 );
+	EacpBindTarget( 0, 0 );
 }
 
 int RHI_GetMaxSamples( void )

@@ -60,6 +60,7 @@ enum {
 	QEACP_PROGRAM_DLIGHT,		/* tr.dlightShader[] */
 	QEACP_PROGRAM_TONEMAP,		/* tr.tonemapShader (5d) */
 	QEACP_PROGRAM_CALCLEVELS,	/* tr.calclevels4xShader[] (5d) */
+	QEACP_PROGRAM_SHADOWMASK,	/* tr.shadowmaskShader (5e) */
 	QEACP_PROGRAM_COUNT
 };
 
@@ -110,6 +111,29 @@ from draw to draw are uniforms instead.
 #define QEACP_FOG_VERTEXANIM		0x0002
 #define QEACP_FOG_BONEANIM			0x0004
 
+/* Sun shadows (5e). */
+
+/* A depth-fill draw of a VPF_DEPTHCLAMP view (the sun's cascades, drawn by
+   the depth prepass's generic programs, not by shadowfill): GL's depth clamp
+   (RHI_SetDepthClamp), which eacp pipelines have no field for (plan.md G1).
+   The vertex keeps clip z inside the volume, so nothing is clipped at the
+   near or far plane, and the fragment writes its true depth clamped to
+   [0, 1], which is what GL_DEPTH_CLAMP does. */
+#define QEACP_GENERIC_DEPTHCLAMP	0x0020
+
+/* lightall's LIGHTDEF_USE_SHADOWMAP (the main view under the sun): the
+   screen-space shadow mask modulates the light (r_sunlightMode 1,
+   SHADOWMAP_MODULATE) and the sun adds its specular; with PRIMARYLIGHT
+   (r_sunlightMode 2, USE_PRIMARY_LIGHT) the sun adds its diffuse too and the
+   light is not modulated. Only on lit, not fast-light, variants. */
+#define QEACP_LIGHTALL_SHADOWMAP	0x2000
+#define QEACP_LIGHTALL_PRIMARYLIGHT	0x4000
+
+/* shadowmask: r_shadowFilter >= 1, >= 2, and r_shadowCascadeZFar != 0 */
+#define QEACP_SHADOWMASK_FILTER		0x0001
+#define QEACP_SHADOWMASK_FILTER2	0x0002
+#define QEACP_SHADOWMASK_CASCADE	0x0004
+
 /* The per-vertex records of a static geometry's side buffer
    (QEacpR_GeometryDefineExtra), in float4s: an MD3's frames are
    position, normal and tangent per vertex per frame (frame-major); an IQM's
@@ -150,7 +174,19 @@ enum {
 	QEACP_TEXTURE_NORMAL,		/* TB_NORMALMAP */
 	QEACP_TEXTURE_DELUXE,		/* TB_DELUXEMAP */
 	QEACP_TEXTURE_SPECULAR,		/* TB_SPECULARMAP */
+	QEACP_TEXTURE_SHADOWMAP,	/* TB_SHADOWMAP: lightall's screen-space sun shadow mask (5e) */
 	QEACP_TEXTURE_COUNT
+};
+
+/* The depth planes the shadow mask samples (5e), in qeacpDraw_t's
+   depthTextures: the view's depth, then the four cascades. */
+enum {
+	QEACP_DEPTH_SCREEN,			/* TB_COLORMAP: tr.renderDepthImage */
+	QEACP_DEPTH_CASCADE1,		/* TB_SHADOWMAP .. TB_SHADOWMAP4: tr.sunShadowDepthImage[] */
+	QEACP_DEPTH_CASCADE2,
+	QEACP_DEPTH_CASCADE3,
+	QEACP_DEPTH_CASCADE4,
+	QEACP_DEPTH_COUNT
 };
 
 /*
@@ -245,6 +281,21 @@ typedef struct {
 	float				animation[4];
 	const float			*bones;
 	int					numBones;
+
+	/* 5e: sun shadows */
+	unsigned int	depthTextures[QEACP_DEPTH_COUNT];	/* shadowmask: the targets whose depth
+														   planes it samples (QEACP_DEPTH_*), 0 for none */
+	float			shadowMvp[4][16];	/* u_ShadowMvp..4, GL's (clip z in [-1, 1]), column-major */
+	float			viewForward[4];		/* u_ViewForward, u_ViewLeft, u_ViewUp */
+	float			viewLeft[4];
+	float			viewUp[4];
+	float			viewInfo[4];		/* u_ViewInfo: zfar / znear, zfar */
+	float			shadowInfo[4];		/* x: 2 / r_shadowMapSize (the PCF taps' spread) */
+
+	float			primaryLightOrigin[4];	/* lightall with the sun: u_PrimaryLightOrigin */
+	float			primaryLightColor[4];	/* u_PrimaryLightColor */
+	float			primaryLightAmbient[4];	/* u_PrimaryLightAmbient */
+	float			fbufScale[4];			/* r_FBufScale: 1 / vidWidth, 1 / vidHeight */
 } qeacpDraw_t;
 
 /* GLS_* bits, as the C++ half reads stateBits. tr_rhi_eacp.c checks each
@@ -371,8 +422,21 @@ void	QEacpR_TextureDefineFormat( unsigned int id, int width, int height, int lev
 
 /* (Re)creates texture `id` as a render target with a depth plane, of
    `samples` samples (1 for none: a multisampled target resolves into itself
-   at the end of every pass, so sampling it reads the resolved picture). */
-void	QEacpR_TextureDefineTarget( unsigned int id, int width, int height, int format, int samples );
+   at the end of every pass, so sampling it reads the resolved picture).
+   5e: with sampleableDepth the depth plane can be sampled by a later pass (a
+   shadow map, the view's depth under the sun's mask) and copied
+   (QEacpR_CopyDepth); a multisampled one is resolved into a single-sampled
+   twin at the end of every pass, and that is what is read (on a device that
+   cannot, the multisampled plane is not sampleable, and copies out of it are
+   skipped). */
+void	QEacpR_TextureDefineTarget( unsigned int id, int width, int height, int format, int samples,
+			int sampleableDepth );
+
+/* 5e: glBlitFramebuffer / glCopyTexSubImage2D of depth: the depth plane of
+   target `src` (0 the frame target) into the plane a pass on dstColor with
+   dstDepth's plane writes (as QEacpR_BindTarget), the whole plane, nearest. The
+   two must be the same size and src sampleable. Leaves the binding as it was. */
+void	QEacpR_CopyDepth( unsigned int src, unsigned int dstColor, unsigned int dstDepth );
 
 /* Where draws, clears and ReadPixels go from now on (glBindFramebuffer):
    0 the frame target, otherwise a target texture, with the depth plane of
