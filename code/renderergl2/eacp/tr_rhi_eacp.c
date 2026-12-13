@@ -124,7 +124,24 @@ typedef struct {
 	unsigned		vertexGeneration;
 	unsigned		indexGeneration;
 	vaoAttrib_t		attribs[ATTR_INDEX_COUNT];
+	int				extraKind;		// 5c: EACP_EXTRA_*, the side buffer defined with it
 } eacpStaticVao_t;
+
+// 5c: what a static vao's side buffer holds (QEacpR_GeometryDefineExtra)
+enum {
+	EACP_EXTRA_NONE,
+	EACP_EXTRA_FRAMES,		// an MD3's frames, for GPU vertex animation
+	EACP_EXTRA_SKIN			// an IQM's bone indexes and weights, for GPU skinning
+};
+
+// 5c: how the bound program animates, if it does (EacpResolveProgram), in the
+// variant bits of the program the draw ends up with
+typedef struct {
+	int				vertexBit;		// QEACP_*_VERTEXANIM, 0 if the program has no vertex animation
+	int				boneBit;		// QEACP_*_BONEANIM, 0 if it has no skinning
+	const float		*boneMatrices;	// u_BoneMatrix, column-major 4x4s, from the cache
+	int				numBones;
+} eacpAnim_t;
 
 // The streamed draw the next one may reuse (the stages of one tess flush)
 typedef struct {
@@ -179,6 +196,15 @@ static struct {
 	cvar_t			*useStaticVaos;		// r_eacpStaticVaos: static vaos on the GPU once (default 1)
 	qboolean		warnedCompressed;
 	qboolean		warnedCube;
+
+	// 5c
+	cvar_t			*gpuAnimation;		// r_eacpGpuAnimation: MD3 frames and IQM bones on the GPU (latched)
+	float			*extra;				// a side buffer being built
+	int				maxExtra;
+	float			boneRows[QEACP_MAX_BONES * QEACP_BONE_RECORDS * 4];
+	int				vertexAnimDraws;
+	int				boneAnimDraws;
+	int				flareTests;
 } eacp;
 
 /*
@@ -202,8 +228,8 @@ void RHI_InitCapabilities( void )
 	// What the backend does not do (yet), said the way tr_extensions.c says
 	// a driver lacks it, so the renderer takes the paths that need none of it:
 	// no FBOs means no HDR, post-processing, sun shadows, cubemaps or SSAO,
-	// and mips built on the CPU; no GPU vertex animation or skinning means
-	// the CPU paths for md3 frames and IQM.
+	// and mips built on the CPU. GPU skinning (glslMaxAnimatedBones) is
+	// r_eacpGpuAnimation's, below.
 	Com_Memset( &glRefConfig, 0, sizeof( glRefConfig ) );
 
 	glRefConfig.glslMajorVersion = 1;
@@ -229,6 +255,27 @@ void RHI_InitCapabilities( void )
 
 	eacp.useStaticVaos = ri.Cvar_Get( "r_eacpStaticVaos", "1", CVAR_TEMP );
 	ri.Cvar_SetDescription( eacp.useStaticVaos, "Keep static vaos (models) on the GPU rather than streaming them per draw (eacp backend)" );
+
+	// 5c: GPU animation. MD3 frames are lerped in the vertex shader (the
+	// alternative is the gather's CPU lerp, which this cvar picks per draw);
+	// IQM is skinned in the vertex shader when the engine is told it has bones
+	// to give (glslMaxAnimatedBones), which it decides as models load - hence
+	// latched. 0 is the CPU path for both, kept for comparison.
+	eacp.gpuAnimation = ri.Cvar_Get( "r_eacpGpuAnimation", "1", CVAR_TEMP | CVAR_LATCH );
+	ri.Cvar_SetDescription( eacp.gpuAnimation, "Animate MD3 frames and skin IQM models on the GPU (1) or on the CPU (0) (eacp backend)" );
+	glRefConfig.glslMaxAnimatedBones = eacp.gpuAnimation->integer ? QEACP_MAX_BONES : 0;
+
+	// r_dlightMode 2's shadowed dlights render cube shadow maps, which need
+	// cube render targets (5e/5f, plan.md G31): until then it is mode 1
+	if ( r_dlightMode->integer >= 2 )
+	{
+		// the cvar is latched, so Cvar_Set would only take at the next restart;
+		// the renderer reads integer, and the setting itself is left alone
+		ri.Printf( PRINT_WARNING, "eacp: r_dlightMode %d needs cube shadow maps, which this backend does not draw yet; using 1\n",
+			r_dlightMode->integer );
+		r_dlightMode->integer = 1;
+		r_dlightMode->value = 1.0f;
+	}
 }
 
 // GLimp_EndFrame: one frame fewer to log
@@ -303,6 +350,9 @@ void RHI_PrintMemInfo( void )
 		draws, eacp.staticDraws, eacp.streamedDraws, eacp.reusedDraws, eacp.skippedDraws );
 	ri.Printf( PRINT_ALL, "eacp: %d program variants, %d pipelines built, %d KiB of static geometry\n",
 		programs, pipelines, staticKiB );
+	ri.Printf( PRINT_ALL, "eacp: %d draws vertex-animated and %d skinned on the GPU (r_eacpGpuAnimation %d), "
+		"%d flare depth tests by occlusion query\n",
+		eacp.vertexAnimDraws, eacp.boneAnimDraws, eacp.gpuAnimation ? eacp.gpuAnimation->integer : 0, eacp.flareTests );
 }
 
 /*
@@ -1042,8 +1092,8 @@ static void EacpReserve( int numVertices, int numIndices )
 ** current value, (0, 0, 0, 1). lerp mixes position and normal toward the
 ** second stream (USE_VERTEX_ANIMATION's arithmetic).
 */
-static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int first, int count, float lerp,
-	qeacpVertex_t *vertices )
+static void EacpConvertVerticesAt( const vao_t *vao, const eacpBuffer_t *vb, const int *extra, int first, int count,
+	float lerp, qeacpVertex_t *vertices )
 {
 	qboolean enabled[ATTR_INDEX_COUNT];
 	vaoAttrib_t attribs[ATTR_INDEX_COUNT];
@@ -1054,7 +1104,7 @@ static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int f
 	{
 		enabled[i] = EacpAttribEnabled( vao, i );
 		attribs[i] = vao->attribs[i];
-		attribs[i].offset += vb->attribExtra[i];
+		attribs[i].offset += extra[i];
 	}
 
 	for ( i = 0; i < count; i++ )
@@ -1120,6 +1170,13 @@ static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int f
 			VectorCopy( v, out->lightdir );
 		}
 	}
+}
+
+// ... through the frames RHI_SetVertexAttrib last pointed the vao at
+static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int first, int count, float lerp,
+	qeacpVertex_t *vertices )
+{
+	EacpConvertVerticesAt( vao, vb, vb->attribExtra, first, count, lerp, vertices );
 }
 
 /*
@@ -1224,8 +1281,254 @@ static unsigned int EacpStaticVao( const vao_t *vao, float lerp )
 	s->vertexGeneration = vb->generation;
 	s->indexGeneration = ib->generation;
 	Com_Memcpy( s->attribs, vao->attribs, sizeof( s->attribs ) );
+	s->extraKind = EACP_EXTRA_NONE;
 
 	return id;
+}
+
+/*
+====================================================================
+
+GPU ANIMATION (5c)
+
+An animated static vao is put on the GPU once with a side buffer the
+vertex shader reads by vertexId (EacpShaderAnimation.h): every frame of an
+MD3, or an IQM's bone indexes and weights. The vertices themselves are the
+vao's with no frame offsets (frame 0 of an MD3), which is also what a draw
+of it that does not animate (dlight, an unanimated stage) reads, so both
+share the one copy.
+
+====================================================================
+*/
+
+static float *EacpScratchExtra( int floats )
+{
+	if ( floats > eacp.maxExtra )
+	{
+		free( eacp.extra );
+		eacp.maxExtra = floats + floats / 2;
+		eacp.extra = malloc( sizeof( *eacp.extra ) * eacp.maxExtra );
+
+		if ( !eacp.extra )
+			ri.Error( ERR_FATAL, "eacp: out of memory for %d floats of animation data", floats );
+	}
+
+	return eacp.extra;
+}
+
+// An MD3 vao's frames (tr_model.c lays them out after the texcoords, one
+// frameSize apart): how many, and how many vertices each.
+static qboolean EacpVaoFrames( const vao_t *vao, const eacpBuffer_t *vb, int *numFrames, int *numVerts )
+{
+	const vaoAttrib_t *position = &vao->attribs[ATTR_INDEX_POSITION];
+
+	if ( !vao->frameSize || position->stride <= 0 || vao->frameSize % position->stride )
+		return qfalse;
+
+	*numVerts = vao->frameSize / position->stride;
+	*numFrames = ( vb->size - position->offset ) / (int)vao->frameSize;
+
+	return *numVerts > 0 && *numFrames > 0;
+}
+
+/*
+** EacpBuildFrames
+**
+** QEACP_FRAME_RECORDS float4s per vertex per frame: position, normal and
+** tangent, each read as the GL vertex puller reads it at that frame's
+** offset, which is what the CPU lerp reads too.
+*/
+static float *EacpBuildFrames( const vao_t *vao, const eacpBuffer_t *vb, int numFrames, int numVerts, int *numFloats )
+{
+	static const int attribIndexes[QEACP_FRAME_RECORDS] = { ATTR_INDEX_POSITION, ATTR_INDEX_NORMAL, ATTR_INDEX_TANGENT };
+	float *out = EacpScratchExtra( numFrames * numVerts * QEACP_FRAME_RECORDS * 4 );
+	int f, v, k;
+
+	for ( f = 0; f < numFrames; f++ )
+	{
+		vaoAttrib_t attribs[QEACP_FRAME_RECORDS];
+
+		for ( k = 0; k < QEACP_FRAME_RECORDS; k++ )
+		{
+			attribs[k] = vao->attribs[attribIndexes[k]];
+			attribs[k].offset += f * vao->frameSize;
+		}
+
+		for ( v = 0; v < numVerts; v++ )
+		{
+			float *record = out + ( (size_t)f * numVerts + v ) * QEACP_FRAME_RECORDS * 4;
+
+			for ( k = 0; k < QEACP_FRAME_RECORDS; k++ )
+				EacpReadAttrib( vb, &attribs[k], v, record + k * 4 );
+
+			record[3] = 1.0f;	// the position's w, which nothing reads
+		}
+	}
+
+	*numFloats = numFrames * numVerts * QEACP_FRAME_RECORDS * 4;
+	return out;
+}
+
+// QEACP_SKIN_RECORDS float4s per vertex: the bone indexes (0..255, as
+// floats) and the weights
+static float *EacpBuildSkin( const vao_t *vao, const eacpBuffer_t *vb, int numVerts, int *numFloats )
+{
+	float *out = EacpScratchExtra( numVerts * QEACP_SKIN_RECORDS * 4 );
+	int v;
+
+	for ( v = 0; v < numVerts; v++ )
+	{
+		float *record = out + (size_t)v * QEACP_SKIN_RECORDS * 4;
+
+		EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_BONE_INDEXES], v, record );
+		EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_BONE_WEIGHTS], v, record + 4 );
+	}
+
+	*numFloats = numVerts * QEACP_SKIN_RECORDS * 4;
+	return out;
+}
+
+/*
+** EacpStaticVaoAnimated
+**
+** EacpStaticVao for a draw animating on the GPU: the same GPU copy, made with
+** no frame offsets, plus the side buffer of `kind`. Returns the geometry id,
+** 0 to draw some other way.
+*/
+static unsigned int EacpStaticVaoAnimated( const vao_t *vao, int kind )
+{
+	static const int noExtra[ATTR_INDEX_COUNT] = { 0 };
+	const unsigned int id = vao->vertexesVBO;
+	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
+	const eacpBuffer_t *ib = EacpBuffer( vao->indexesIBO );
+	eacpStaticVao_t *s;
+	uint32_t maxIndex = 0;
+	int i, numIndexes, numVertices, numFloats = 0;
+	const float *extra;
+
+	if ( !eacp.useStaticVaos->integer || !vb || !ib || vb->usage != VAO_USAGE_STATIC || id >= QEACP_MAX_BUFFERS )
+		return 0;
+
+	s = &eacp.staticVaos[id];
+
+	if ( s->defined && s->extraKind == kind && s->vertexGeneration == vb->generation
+		&& s->indexGeneration == ib->generation && !memcmp( s->attribs, vao->attribs, sizeof( s->attribs ) ) )
+		return id;
+
+	numIndexes = ib->size / (int)sizeof( glIndex_t );
+
+	for ( i = 0; i < numIndexes; i++ )
+		maxIndex = MAX( maxIndex, ( (const glIndex_t *)ib->data )[i] );
+
+	numVertices = numIndexes ? (int)maxIndex + 1 : 0;
+
+	if ( !numVertices )
+		return 0;
+
+	if ( kind == EACP_EXTRA_FRAMES )
+	{
+		int numFrames, numVerts;
+
+		if ( !EacpVaoFrames( vao, vb, &numFrames, &numVerts ) || numVertices > numVerts )
+			return 0;
+
+		extra = EacpBuildFrames( vao, vb, numFrames, numVerts, &numFloats );
+	}
+	else
+	{
+		if ( !vao->attribs[ATTR_INDEX_BONE_INDEXES].enabled || !vao->attribs[ATTR_INDEX_BONE_WEIGHTS].enabled )
+			return 0;
+
+		extra = EacpBuildSkin( vao, vb, numVertices, &numFloats );
+	}
+
+	EacpReserve( numVertices, 0 );
+	EacpConvertVerticesAt( vao, vb, noExtra, 0, numVertices, 0.0f, eacp.vertices );
+
+	QEacpR_GeometryDefine( id, eacp.vertices, numVertices, ib->data, numIndexes * (int)sizeof( glIndex_t ) );
+	QEacpR_GeometryDefineExtra( id, extra, numFloats );
+
+	s->defined = qtrue;
+	s->vertexGeneration = vb->generation;
+	s->indexGeneration = ib->generation;
+	Com_Memcpy( s->attribs, vao->attribs, sizeof( s->attribs ) );
+	s->extraKind = kind;
+
+	return id;
+}
+
+/*
+** EacpAnimate
+**
+** A static vao's draw on the GPU's animation, if the program animates and
+** this vao is what it animates: an MD3 with frames, an IQM with bones.
+** Fills the draw's geometry, variant bit and animation; qfalse to take the
+** other paths (the CPU lerp of the gather, or no animation at all).
+*/
+static qboolean EacpAnimate( const vao_t *vao, const eacpAnim_t *anim, float lerp, qeacpDraw_t *draw )
+{
+	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
+	unsigned int geometry;
+
+	if ( !eacp.gpuAnimation->integer || !vb )
+		return qfalse;
+
+	if ( anim->boneBit && anim->boneMatrices && anim->numBones > 0 )
+	{
+		const int numBones = MIN( anim->numBones, QEACP_MAX_BONES );
+		int b, r;
+
+		geometry = EacpStaticVaoAnimated( vao, EACP_EXTRA_SKIN );
+
+		if ( !geometry )
+			return qfalse;
+
+		// u_BoneMatrix's column-major 4x4s as the rows of their 3x4s
+		for ( b = 0; b < numBones; b++ )
+		{
+			const float *m = anim->boneMatrices + b * 16;
+			float *rows = eacp.boneRows + b * QEACP_BONE_RECORDS * 4;
+
+			for ( r = 0; r < 3; r++ )
+			{
+				rows[r * 4 + 0] = m[0 * 4 + r];
+				rows[r * 4 + 1] = m[1 * 4 + r];
+				rows[r * 4 + 2] = m[2 * 4 + r];
+				rows[r * 4 + 3] = m[3 * 4 + r];
+			}
+		}
+
+		draw->geometry = geometry;
+		draw->variant |= anim->boneBit;
+		draw->bones = eacp.boneRows;
+		draw->numBones = numBones;
+		eacp.boneAnimDraws++;
+		return qtrue;
+	}
+
+	if ( anim->vertexBit && vao->frameSize )
+	{
+		const int numVerts = vao->attribs[ATTR_INDEX_POSITION].stride > 0
+			? (int)vao->frameSize / vao->attribs[ATTR_INDEX_POSITION].stride : 0;
+
+		if ( !numVerts )
+			return qfalse;
+
+		geometry = EacpStaticVaoAnimated( vao, EACP_EXTRA_FRAMES );
+
+		if ( !geometry )
+			return qfalse;
+
+		draw->geometry = geometry;
+		draw->variant |= anim->vertexBit;
+		draw->animation[0] = (float)( vb->attribExtra[ATTR_INDEX_POSITION] / (int)vao->frameSize * numVerts );
+		draw->animation[1] = (float)( vb->attribExtra[ATTR_INDEX_POSITION2] / (int)vao->frameSize * numVerts );
+		draw->animation[2] = lerp;
+		eacp.vertexAnimDraws++;
+		return qtrue;
+	}
+
+	return qfalse;
 }
 
 static const float *EacpUniform( const shaderProgram_t *sp, int uniform )
@@ -1381,9 +1684,18 @@ static int EacpLightallVariant( int defs )
 ** The program the bound GL program is drawn with, and its uniforms from the
 ** engine's cache. qfalse for a program eacp does not draw (yet).
 */
-static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw, float *lerp )
+// 5c: the bone matrices a skinning program was given (GLSL_SetUniformMat4BoneMatrix
+// keeps them in the cache like every uniform; glState says how many)
+static void EacpBones( const shaderProgram_t *sp, eacpAnim_t *anim )
+{
+	anim->boneMatrices = EacpUniform( sp, UNIFORM_BONEMATRIX );
+	anim->numBones = glState.boneAnimation;
+}
+
+static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw, float *lerp, eacpAnim_t *anim )
 {
 	*lerp = 0.0f;
+	Com_Memset( anim, 0, sizeof( *anim ) );
 
 	EacpAlphaTest( sp, draw->alphaTest );
 
@@ -1391,12 +1703,19 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 	{
 		const int defs = (int)( sp - tr.genericShader );
 
-		// skinning: the bone matrices are not in the cache (no bones, 5c)
+		// skinning: on the GPU only (EacpAnimate), the vao holding the
+		// skeleton's bind pose
 		if ( defs & GENERICDEF_USE_BONE_ANIMATION )
-			return qfalse;
+		{
+			anim->boneBit = QEACP_GENERIC_BONEANIM;
+			EacpBones( sp, anim );
+		}
 
 		if ( defs & GENERICDEF_USE_VERTEX_ANIMATION )
+		{
 			*lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
+			anim->vertexBit = QEACP_GENERIC_VERTEXANIM;
+		}
 
 		draw->program = QEACP_PROGRAM_GENERIC;
 		draw->variant = ( ( defs & GENERICDEF_USE_DEFORM_VERTEXES ) ? QEACP_GENERIC_DEFORM : 0 )
@@ -1436,13 +1755,21 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 	if ( sp >= tr.lightallShader && sp < tr.lightallShader + LIGHTDEF_COUNT )
 	{
 		const int defs = (int)( sp - tr.lightallShader );
+		const qboolean lit = ( defs & LIGHTDEF_LIGHTTYPE_MASK ) != 0;
 
+		// 5c: skinned on the GPU, by the program the draw ends up with
 		if ( defs & LIGHTDEF_ENTITY_BONE_ANIMATION )
-			return qfalse;
+		{
+			anim->boneBit = lit ? QEACP_LIGHTALL_BONEANIM : QEACP_GENERIC_BONEANIM;
+			EacpBones( sp, anim );
+		}
 
 		// every draw of an entity other than the world, the 2D one too
 		if ( defs & LIGHTDEF_ENTITY_VERTEX_ANIMATION )
+		{
 			*lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
+			anim->vertexBit = lit ? QEACP_LIGHTALL_VERTEXANIM : QEACP_GENERIC_VERTEXANIM;
+		}
 
 		EacpCopy4( draw->baseColor, EacpUniform( sp, UNIFORM_BASECOLOR ), 4, 0.0f );
 		EacpCopy4( draw->vertColor, EacpUniform( sp, UNIFORM_VERTCOLOR ), 4, 0.0f );
@@ -1488,10 +1815,16 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 		const int defs = (int)( sp - tr.fogShader );
 
 		if ( defs & FOGDEF_USE_BONE_ANIMATION )
-			return qfalse;
+		{
+			anim->boneBit = QEACP_FOG_BONEANIM;
+			EacpBones( sp, anim );
+		}
 
 		if ( defs & FOGDEF_USE_VERTEX_ANIMATION )
+		{
 			*lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
+			anim->vertexBit = QEACP_FOG_VERTEXANIM;
+		}
 
 		draw->program = QEACP_PROGRAM_FOGPASS;
 		draw->variant = ( defs & FOGDEF_USE_DEFORM_VERTEXES ) ? QEACP_FOG_DEFORM : 0;
@@ -1532,7 +1865,8 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 ** the previous draw wrote (the next stage of the same tess flush), or a
 ** fresh gather. qfalse when there is nothing valid to draw.
 */
-static qboolean EacpGeometry( qeacpDraw_t *draw, int numIndexes, int firstIndex, int indexSize, float lerp )
+static qboolean EacpGeometry( qeacpDraw_t *draw, int numIndexes, int firstIndex, int indexSize, float lerp,
+	const eacpAnim_t *anim )
 {
 	const vao_t *vao = eacp.vao;
 	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
@@ -1545,6 +1879,20 @@ static qboolean EacpGeometry( qeacpDraw_t *draw, int numIndexes, int firstIndex,
 		return qfalse;
 
 	draw->numIndices = numIndexes;
+
+	// 5c: GPU animation, from the static copy and its side buffer
+	if ( vao != tess.vao && indexSize == (int)sizeof( glIndex_t ) && EacpAnimate( vao, anim, lerp, draw ) )
+	{
+		draw->firstIndex = firstIndex;
+		draw->indexSize = indexSize;
+		eacp.staticDraws++;
+		return qtrue;
+	}
+
+	// skinning has no CPU path here (the engine skins on the CPU itself when
+	// told there are no bones: r_eacpGpuAnimation 0)
+	if ( anim->boneBit && anim->numBones > 0 )
+		return qfalse;
 
 	if ( vao != tess.vao && indexSize == (int)sizeof( glIndex_t ) )
 	{
@@ -1606,6 +1954,7 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	qeacpDraw_t draw;
 	int k;
 	float lerp = 0.0f;
+	eacpAnim_t anim;
 
 	if ( !sp || !eacp.vao || !sp->uniformBuffer )
 	{
@@ -1620,7 +1969,7 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 
 	Com_Memset( &draw, 0, sizeof( draw ) );
 
-	if ( !EacpResolveProgram( sp, &draw, &lerp ) )
+	if ( !EacpResolveProgram( sp, &draw, &lerp, &anim ) )
 	{
 		eacp.skippedDraws++;
 		return;
@@ -1656,8 +2005,12 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	draw.offsetUnits = r_offsetUnits->value;
 	draw.colorMask = eacp.colorMask;
 
-	if ( !EacpGeometry( &draw, numIndexes, firstIndex, indexSize, lerp ) )
+	if ( !EacpGeometry( &draw, numIndexes, firstIndex, indexSize, lerp, &anim ) )
+	{
+		if ( anim.boneBit && anim.numBones > 0 )
+			eacp.skippedDraws++;
 		return;
+	}
 
 	if ( eacp.logDraws && eacp.logDraws->integer > 0 )
 	{
@@ -1678,6 +2031,10 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 			draw.texMatrix[1][0], draw.texMatrix[1][1], draw.texMatrix[1][2], draw.texMatrix[1][3],
 			draw.alphaTest[0], draw.alphaTest[1],
 			draw.deform[0], draw.deform[1], draw.deform[2], draw.deform[3] );
+
+		if ( draw.numBones || draw.animation[0] || draw.animation[1] || draw.animation[2] )
+			ri.Printf( PRINT_ALL, "eacp draw: animated on the GPU: frames (%g %g) lerp %g bones %d\n",
+				draw.animation[0], draw.animation[1], draw.animation[2], draw.numBones );
 	}
 
 	QEacpR_Draw( &draw );
@@ -1845,3 +2202,25 @@ void RHI_BeginOcclusionQuery( GLuint query ) {}
 void RHI_EndOcclusionQuery( void ) {}
 qboolean RHI_QueryResultAvailable( GLuint query ) { return qtrue; }
 GLuint RHI_GetQueryResult( GLuint query ) { return 1; }
+
+// 5c: the flares, through occlusion queries rather than the depth readback
+// (which RHI_ReadPixels cannot do: the depth plane is not readable)
+qboolean RHI_TestDepths( int count, const int *xy, const float *depths, qboolean *visible )
+{
+	static int answers[256];
+	int i, done;
+
+	for ( done = 0; done < count; done += ARRAY_LEN( answers ) )
+	{
+		const int n = MIN( count - done, (int)ARRAY_LEN( answers ) );
+
+		if ( !QEacpR_TestDepths( n, xy + done * 2, depths + done, answers ) )
+			return qfalse;
+
+		for ( i = 0; i < n; i++ )
+			visible[done + i] = answers[i] ? qtrue : qfalse;
+	}
+
+	eacp.flareTests += count;
+	return qtrue;
+}

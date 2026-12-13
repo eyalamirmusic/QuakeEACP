@@ -1092,6 +1092,12 @@ GLuint RHI_GetQueryResult( GLuint query )
 	return result;
 }
 
+qboolean RHI_TestDepths( int count, const int *xy, const float *depths, qboolean *visible )
+{
+	// GL reads the depth back per flare (RB_TestFlare)
+	return qfalse;
+}
+
 /*
 ====================================================================
 
