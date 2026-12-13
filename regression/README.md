@@ -59,7 +59,21 @@ pwsh regression\gate.ps1 compare before after --perceptual
 pwsh regression\gate.ps1 capture van --profile vanilla       # renderergl1
 pwsh regression\gate.ps1 capture show --profile showcase     # gl2 + sun, SSAO, cubemaps, normal/parallax
 pwsh regression\gate.ps1 capture canary --set r_lightmap 1   # extra cvars
+pwsh regression\gate.ps1 menu gl                              # main menu + console, ioquake3.exe
+pwsh regression\gate.ps1 menu eacp --exe ioquake3-eacp.exe    # the same from the eacp exe
+pwsh regression\gate.ps1 compare gl\menu eacp\menu --perceptual
+pwsh regression\gate.ps1 compare gl\console eacp\console --perceptual
 ```
+
+`menu` captures no demo: it boots to the main menu (a well-formed CD key is
+written into the throwaway home, so q3_ui skips its CD key screen), captures 5
+frames of it, opens the console and captures 5 more, each screen into a
+directory of its own (`<label>\menu`, `<label>\console`). The frames are taken
+after fixed numbers of command-buffer frames, so anything animated on
+wall-clock time (the banner's flames, the console's scrolling background, the
+cursor blink) differs between runs and between executables: compare menu
+captures with `--perceptual` only. `--exe` picks any executable in the build
+directory; `ioquake3-eacp.exe` has renderergl2 linked in on eacp.
 
 Environment overrides: `QEACP_BUILD` (default `C:\Build\QuakeEACP\Release`),
 `QEACP_DEMO_DATA` (`C:\Data\q3demo`), `QEACP_CAPTURES`
@@ -115,7 +129,8 @@ before the swap.
 - It writes uncompressed PNGs with no zlib dependency.
 - Only frames that rendered the 3D world are counted (`RE_RenderScene` without
   `RDF_NOWORLDMODEL`). Menus, the console and loading screens run on wall-clock
-  time.
+  time. `r_gateCaptureAll 1` (also protected) counts every frame instead, which
+  is what `gate.ps1 menu` sets around the frames it wants.
 - With the cvar empty, the cost is one flag store per scene and one string test
   per frame.
 - The cvars are `CVAR_PROTECTED`, so VMs and servers cannot point them

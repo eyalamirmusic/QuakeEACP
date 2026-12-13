@@ -715,7 +715,8 @@ with `EACP_SHADER_SET` so D3D12 does not compile HLSL mid-frame.
 Steps, each gated (hash gate within the eacp build, perceptual gate against the GL
 captures):
 
-- **5a: frame and 2D.** `RC_SET_COLOR`, `RC_STRETCH_PIC`, `texturecolor` + `generic`
+- **5a: frame and 2D (done on branch `phase5a`; see "As built" below).**
+  `RC_SET_COLOR`, `RC_STRETCH_PIC`, `texturecolor` + `generic`
   (no deforms), images and samplers, cinematics (`UploadCinematic`), the console,
   menus and fonts. **Acceptance:** the main menu and console render. Perceptual match
   to GL on menu frames.
@@ -750,6 +751,91 @@ captures):
   against the gl1 reference captures within an agreed threshold. List the known
   differences (gl1's per-vertex fog and dlight projection versus gl2's) rather than
   chase them.
+
+**As built (notes from 5a):**
+
+- **Layout.** `code/renderergl2/eacp/`: `tr_rhi_eacp.c` (the `tr_rhi.h` seam, C, sees
+  `tr_local.h`), `tr_rhi_eacp.cpp` (the eacp side, C++), `tr_eacp_bridge.h` (plain C
+  between them), `EacpShaders.h` (the EDSL programs), `RendererEacp.h` (what the
+  view calls), `tr_glimp_eacp.c` (`GLimp_*` on the host window). CMake:
+  `cmake/renderer_gl2_eacp.cmake` builds renderergl2 (minus `tr_extensions.c`,
+  `tr_glsl_gl.c`, `tr_rhi_gl*.c`) plus those files as an OBJECT library linked into
+  `ioquake3-eacp`; it is separate from `renderer_gl2.cmake`, so Phase 7's
+  SDL-client guard on that file does not touch it. `QEACP_RENDERER=GL2|NULL`
+  (default GL2) keeps `tr_null.c` selectable. `tr_rhi.h`'s debug-draw entry points
+  are compiled out with `RHI_NO_DEBUG_DRAW`.
+- **Uniforms come from the engine's cache.** Every GLSL program still goes through
+  `GLSL_InitGPUShader`, but `RHI_CreateProgram` compiles nothing and
+  `RHI_GetUniformLocation` returns 0 for every name, so `GLSL_SetUniform*` keeps
+  every value in `shaderProgram_t::uniformBuffer`. The draw reads the cache. Programs
+  are recognised by address: `tr.genericShader[]`, `tr.textureColorShader`, and
+  unlit `tr.lightallShader[]`.
+- **Unlit lightall is generic.** `CollapseStagesToGLSL` makes every colormap stage of
+  a shader script lightall with no light type (the console, the menu backgrounds),
+  and lightall marks every draw of a non-world entity, the 2D one
+  included, `LIGHTDEF_ENTITY_VERTEX_ANIMATION`. Both are drawn with the generic EDSL
+  program; `u_VertexLerp` (0 for anything not animated) is applied on the CPU while
+  gathering. Lit and skinned variants are counted and skipped (5b/5c).
+- **Geometry.** Every buffer has a CPU copy. A draw gathers the vertex range its
+  indices reach into one interleaved `qeacpVertex_t` (position, two texcoords,
+  colour, normal; GL's defaults for disabled attributes) and streams it with
+  rebased `uint32` indices through `StreamingBuffers`. This is correct for any vao
+  layout and cheap for 2D; 5b puts static geometry on the GPU once.
+- **Generic in the EDSL.** The `#ifdef` permutations are uniforms: tcGen (texture,
+  lightmap, environment, vector) by `select`, ModTexCoords' four affine+turbulence
+  stages always (identity for programs without `USE_TCGEN_AND_TCMOD`), the three
+  `u_AlphaTest` modes as one `alpha * x + y` against `setDiscardBelow`. No deforms,
+  fog or RGBAGEN yet. Sampling is baked (G13): one compiled program per
+  linear/nearest × clamp/repeat, built on first use.
+- **Pipeline cache.** A 64-bit key: the `GLS_*` blend/depth bits (alpha test bits
+  removed), program, sampling variant, cull, polygon offset and colour mask, in an
+  `unordered_map`; a pipeline that fails to build is cached as null.
+- **Conventions in one place.** Clip z is moved to [0, 1] in the C half on the MVP's
+  third row; viewport and scissor rectangles flip from bottom-left to top-left in the
+  C++ half; readback rows are reversed and BGRA becomes RGBA. Geometry is not
+  flipped, and the counter-clockwise front face is GL's.
+- **A frame target, not the drawable.** The engine draws into an offscreen BGRA8 +
+  depth target at `vidWidth x vidHeight`, because GL's back buffer keeps its
+  contents across passes (the 2D path never clears it) and `RB_ReadPixels` needs a
+  texture to read. Passes open lazily; a full-scissor clear reopens the pass with a
+  clear load op, a partial one draws a quad. `GLimp_EndFrame` submits; the view
+  presents once per `render()` with a blit that stretches the target over the
+  drawable and applies the gamma ramp (a 256x1 lookup) when hardware gamma is on.
+- **The engine frame moved into `GPUView::render`.** The renderer needs the open
+  `Frame`, which only `render(Frame&)` has, so `View::render` now runs
+  `QEACP_Frame` between `Renderer::beginFrame` and `endFrame`, and `update` only
+  polls input and follows a quit. The engine starts at the first render after the
+  host has the window. Checked on `win-desktop`: `render` keeps running while the
+  window is minimised on D3D12, so G10 stays closed on Windows. G20.
+- **Window size.** `r_mode` (not -2) resizes the window to the mode through
+  `QEACP_Host_SetWindowSize`; `r_mode -2` takes the drawable's size. The view's
+  sample count is 1 (the target is what is drawn into).
+- **Capabilities.** `glRefConfig` is zeroed apart from VAOs and `uint32` VAO-cache
+  indices; no FBOs, so `r_hdr`, `r_postProcess` and
+  `r_ext_framebuffer_multisample` are forced to 0 and mips are built on the CPU.
+  `glConfig.maxTextureSize` is 16384, because eacp has no query (G21). Cube maps and
+  compressed textures are refused with a one-time warning (5b/5f).
+- **Diagnostics.** `r_eacpLogDraws N` logs every draw of the next N frames
+  (program, shader, texture, sampling, state bits, first vertex, uniforms), and
+  dropped ones.
+- **The gate.** `r_gateCaptureAll` (protected) captures every frame, not only world
+  frames; `gate.ps1 menu LABEL [--exe ioquake3-eacp.exe]` captures the main menu and
+  the console into `LABEL\menu` and `LABEL\console` (regression/README.md).
+
+**Acceptance (5a, `win-desktop`, NVIDIA RTX 5070 Ti, D3D12):**
+
+- Main menu (5 frames, GL `ioquake3.exe` vs `ioquake3-eacp.exe`, `--perceptual`):
+  mean diff 2.18, 14.9% of pixels differ, max 255. The difference is the banner's
+  animated flame shader and other wall-clock animation. On the static CD key screen
+  (no q3key) the same comparison gives mean 0.002, max 1 on 0.5% of pixels, and
+  frames with the blinking cursor give mean 0.022.
+- Console (5 frames): mean 3.25, 47.8% of pixels differ, max 255. The console's
+  background scrolls on wall-clock time, and the console text differs between the two
+  runs (paths and version strings). Side by side, the frames match.
+- The window presents what the target holds (checked with `PrintWindow` on the
+  live window).
+- SDL exe gate: `default` 800/800 frames identical to a capture made before 5a;
+  `showcase` and `vanilla` 800/800 identical to the last Phase 4 captures.
 
 ### Phase 6: removal
 
@@ -876,6 +962,9 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G17 | **`KeyCode` gaps** (found in Phase 4) | **open**: no Insert, Pause, PrintScreen, ScrollLock, NumLock, F13–F15 or Menu; keypad Enter arrives as Return on Windows | binds on those keys; `K_KP_ENTER` | None |
 | G18 | **No `WM_XBUTTON*` handling on Windows** (found in Phase 4; see G8) | **open** | `MOUSE4`/`MOUSE5` | None |
 | G19 | **`WM_SYSKEYDOWN` goes to `DefWindowProc`** on Windows (found in Phase 4) | **open**, not tested: a lone Alt or F10 may open the window's system menu and take the keys | Alt and F10 binds | Handle `WM_SYSKEYDOWN`/`WM_SYSKEYUP` as key events and swallow them (keeping Alt+F4) |
+| G20 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **open** | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`; a frame stepped elsewhere must skip drawing (the backend drops draws with no frame open). Or eacp could let an app begin a `Frame` on demand |
+| G21 | **No device limits query** for the largest texture size (found in 5a) | **open** | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
+| G22 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
@@ -911,6 +1000,11 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
     distinct keypad Enter on Windows (G17)
 16. Windows `WM_XBUTTONDOWN/UP` → X1/X2 mouse buttons (G18, with item 7)
 17. Windows `WM_SYSKEYDOWN/UP` as key events rather than `DefWindowProc` (G19)
+18. A way to begin a `Frame` outside `GPUView::render`, or a documented contract
+    that `render` keeps being called while the window is minimised or occluded on
+    every backend (G20, with item 11)
+19. A device limits query: largest texture size, and at least the colour
+    attachment and sample-count limits (G21)
 
 ---
 

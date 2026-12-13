@@ -59,9 +59,10 @@ struct GenericProgram final : ShaderProgram
         // GenTexCoords: TCGEN_LIGHTMAP, TCGEN_ENVIRONMENT_MAPPED and
         // TCGEN_VECTOR, attr_TexCoord0 for anything else
         // normalize without the NaN normalize gives at the viewer's own
-        // position (every 2D vertex at (0, 0, 0) with a zero origin): select
-        // is arithmetic on some backends, so a NaN in the branch not taken
-        // still poisons the result
+        // position (a 2D vertex at (0, 0, 0) with a zero origin): the arm
+        // select does not take is still evaluated, and eacp's own shaders
+        // (ShapeBatch) keep every arm finite rather than rely on a NaN there
+        // being dropped
         auto toViewer = localViewOrigin.xyz() - position;
         auto viewer = toViewer * rsqrt(max(dot(toViewer, toViewer), 1e-20f));
         auto reflected = reflect(viewer, normal);
