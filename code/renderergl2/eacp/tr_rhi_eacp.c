@@ -41,7 +41,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 **     are read at draw time straight out of the program's own uniform cache
 **     (shaderProgram_t::uniformBuffer), which is why every uniform name gets
 **     a location: the cache then holds every value the engine set.
-**     Draws with any other program are counted and skipped.
+**     Unlit, unanimated lightall (what CollapseStagesToGLSL makes of a
+**     script shader's colormap stages: the console, menu backgrounds) is
+**     drawn as generic, which is what it computes. Draws with any other
+**     program are counted and skipped.
 **   - no FBOs, no HDR, no post-processing, no occlusion queries: the
 **     capabilities say so, and the renderer takes its non-FBO paths.
 */
@@ -1065,15 +1068,41 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 
 	Com_Memset( &draw, 0, sizeof( draw ) );
 
-	if ( sp >= tr.genericShader && sp < tr.genericShader + GENERICDEF_COUNT )
+	if ( ( sp >= tr.genericShader && sp < tr.genericShader + GENERICDEF_COUNT )
+		|| ( sp >= tr.lightallShader && sp < tr.lightallShader + LIGHTDEF_COUNT ) )
 	{
-		const int defs = (int)( sp - tr.genericShader );
+		qboolean tcGenAndMod;
 
-		// positions the shader would have computed: not drawable as they are
-		if ( defs & ( GENERICDEF_USE_VERTEX_ANIMATION | GENERICDEF_USE_BONE_ANIMATION ) )
+		if ( sp >= tr.genericShader && sp < tr.genericShader + GENERICDEF_COUNT )
 		{
-			eacp.skippedDraws++;
-			return;
+			const int defs = (int)( sp - tr.genericShader );
+
+			// positions the shader would have computed: not drawable as they are
+			if ( defs & ( GENERICDEF_USE_VERTEX_ANIMATION | GENERICDEF_USE_BONE_ANIMATION ) )
+			{
+				eacp.skippedDraws++;
+				return;
+			}
+
+			tcGenAndMod = ( defs & GENERICDEF_USE_TCGEN_AND_TCMOD ) != 0;
+		}
+		else
+		{
+			const int defs = (int)( sp - tr.lightallShader );
+
+			// lightall with no light type is generic without RGBAGEN:
+			// CollapseStagesToGLSL makes every colormap stage of a shader
+			// script lightall (the console, the menu backgrounds), and
+			// lightall_fp's colour is then diffuse * var_Color. Lit and
+			// animated variants are the world's (5b).
+			if ( defs & ( LIGHTDEF_LIGHTTYPE_MASK | LIGHTDEF_ENTITY_VERTEX_ANIMATION
+				| LIGHTDEF_ENTITY_BONE_ANIMATION | LIGHTDEF_USE_PARALLAXMAP | LIGHTDEF_USE_SHADOWMAP ) )
+			{
+				eacp.skippedDraws++;
+				return;
+			}
+
+			tcGenAndMod = ( defs & LIGHTDEF_USE_TCGEN_AND_TCMOD ) != 0;
 		}
 
 		draw.program = QEACP_PROGRAM_GENERIC;
@@ -1081,7 +1110,7 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 		EacpCopy4( draw.baseColor, EacpUniform( sp, UNIFORM_BASECOLOR ), 4, 0.0f );
 		EacpCopy4( draw.vertColor, EacpUniform( sp, UNIFORM_VERTCOLOR ), 4, 0.0f );
 
-		if ( defs & GENERICDEF_USE_TCGEN_AND_TCMOD )
+		if ( tcGenAndMod )
 		{
 			const int tcGen = EacpUniformInt( sp, UNIFORM_TCGEN0 );
 
@@ -1181,7 +1210,8 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 
 		ri.Printf( PRINT_ALL, "eacp draw: prog %d defs %d tex %u (%dx%d) samp %d bits 0x%x cull %d idx %d vtx %d "
 			"v0 (%g %g %g) st (%g %g) col (%g %g %g %g) base (%g %g %g %g) vert (%g %g %g %g) tm0 (%g %g %g %g) tm1 (%g %g %g %g) at (%g %g)\n",
-			draw.program, draw.program == QEACP_PROGRAM_GENERIC ? (int)( sp - tr.genericShader ) : -1,
+			draw.program, sp >= tr.lightallShader && sp < tr.lightallShader + LIGHTDEF_COUNT ? (int)( sp - tr.lightallShader )
+				: draw.program == QEACP_PROGRAM_GENERIC ? (int)( sp - tr.genericShader ) : -1,
 			draw.texture, t ? t->width : 0, t ? t->height : 0, draw.sampling, draw.stateBits, draw.cull,
 			numIndexes, numVertices, v0->xyz[0], v0->xyz[1], v0->xyz[2], v0->st0[0], v0->st0[1],
 			v0->color[0], v0->color[1], v0->color[2], v0->color[3],
