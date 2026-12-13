@@ -715,7 +715,17 @@ void IN_Frame( void )
 	if( ( vidRestartTime != 0 ) && ( vidRestartTime < Sys_Milliseconds( ) ) )
 	{
 		vidRestartTime = 0;
-		Cbuf_AddText( "vid_restart\n" );
+
+		// Only r_mode -2 takes the window's size. A fixed mode draws at the
+		// mode's size and stretches it over the window, and a restart would
+		// only ask for the mode's size again: ask for it without one. On
+		// Wayland the renderer's first request can be undone by a configure
+		// that still names the window's old size, and the restart that
+		// followed reloaded the renderer in the middle of a timedemo.
+		if( Cvar_VariableIntegerValue( "r_mode" ) == -2 )
+			Cbuf_AddText( "vid_restart\n" );
+		else if( !window.fullscreen )
+			QEACP_Host_SetWindowSize( cls.glconfig.vidWidth, cls.glconfig.vidHeight );
 	}
 }
 
