@@ -1,6 +1,7 @@
 // ioquake3-eacp: the engine's step while the display link is stopped (FallbackTimer.h).
 
 #include "FallbackTimer.h"
+#include "eacp_bridge.h"
 
 #include <eacp/Core/Threads/Timer.h>
 
@@ -23,6 +24,7 @@ constexpr int fallbackHz = 60;
 Clock::time_point lastDisplayUpdate {};
 bool displayHasTicked = false;
 bool insideFallback = false;
+bool fallbackActive = false;
 } // namespace
 
 struct FallbackTimer::Native
@@ -42,6 +44,10 @@ struct FallbackTimer::Native
         if (!displayHasTicked || Clock::now() - lastDisplayUpdate < stallThreshold)
             return;
 
+        if (!fallbackActive && !QEACP_QuitRequested())
+            QEACP_Print("The display link stopped: the engine runs on a timer\n");
+
+        fallbackActive = true;
         insideFallback = true;
         view.update({});
         insideFallback = false;
@@ -65,5 +71,10 @@ void FallbackTimer::updateCalled()
 
     lastDisplayUpdate = Clock::now();
     displayHasTicked = true;
+
+    if (fallbackActive && !QEACP_QuitRequested())
+        QEACP_Print("The display link resumed\n");
+
+    fallbackActive = false;
 }
 } // namespace QEACP
