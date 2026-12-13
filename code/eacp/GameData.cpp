@@ -780,6 +780,7 @@ void Setup::downloadPak()
     downloadProgress.bytesReceived = 0;
     downloadProgress.totalBytes = -1;
 
+    log(std::string("downloading ") + demoPakUrl);
     auto request = HTTP::DownloadRequest(demoPakUrl, part.string());
     request.connectTimeout = Time::MS {30000};
     request.idleTimeout = Time::MS {60000};
@@ -853,6 +854,10 @@ void Setup::downloadInstaller(size_t mirror)
     downloadProgress.bytesReceived = 0;
     downloadProgress.totalBytes = -1;
 
+    if (!failures.empty())
+        log(failures.back());
+
+    log(std::string("downloading ") + installerUrls[mirror]);
     auto request = HTTP::DownloadRequest(installerUrls[mirror], installer.string());
     request.connectTimeout = Time::MS {30000};
     request.idleTimeout = Time::MS {60000};
