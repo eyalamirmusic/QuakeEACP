@@ -16,8 +16,10 @@ console also render on Metal (macOS) and Vulkan (Linux); 5b has not been run on
 Metal or Vulkan yet. Early Phase 7: the null-renderer `ioquake3-eacp` and `ioq3ded`
 build and run on Linux (aarch64, Vulkan/Wayland) and macOS (Metal `.app`, native or
 universal), and the macOS/Linux hosts have the G10 fallback timer (see Phase 7's
-as-built note). All of it is on `main`. Next are Phase 5c (GPU vertex animation, IQM
-bones, flares, `ForwardDlight`, the mirror/portal check) and 5d (the HDR pipeline).
+as-built note). All of it is on `main`. Phase 5c (GPU vertex animation, IQM
+skinning, flares through occlusion queries, `ForwardDlight`, the portal check) is
+done on D3D12 on branch `phase5c` (see "As built (notes from 5c)"); next is 5d (the
+HDR pipeline).
 
 **Decided going in (from the brief):**
 
@@ -736,7 +738,8 @@ captures):
   tcGen/tcMod/deform/rgbGen/alphaGen as EDSL helpers, alpha test via `u_AlphaTest` →
   `discard`. **Acceptance:** `r_hdr 0 r_postProcess 0` frames match GL perceptually
   on the whole demo.
-- **5c: models, the rest of dlights.** (`fogpass` and `dlight` landed in 5b.) MD3
+- **5c: models, the rest of dlights (done on D3D12; see "As built (notes from
+  5c)" below).** (`fogpass` and `dlight` landed in 5b.) MD3
   vertex animation on the GPU (5b lerps on the CPU while gathering; two position
   streams: the EDSL has per-vertex slot 0 only, so read the second frame from an
   `InputBuffer` by `vertexId` or hand-write the `VertexLayout`, G12), MDR/IQM bone
@@ -945,6 +948,87 @@ host changes in):**
   `win-desktop` (GL with the same cvars: 882 fps). `com_speeds` backend
   time averages 1.75 ms per frame with static vaos and 1.82 ms without
   (millisecond-granular counters, so only indicative).
+
+**As built (notes from 5c):**
+
+- **Side buffers read by `vertexId` (G11, G12).** An animated static vao is put on
+  the GPU once (the 5b static copy, frame 0, no frame offsets) plus a storage
+  `Buffer` beside it (`QEacpR_GeometryDefineExtra`), which the vertex shader reads
+  through a `Uniform<InputBuffer>` at `vertexId()` (`EacpShaderAnimation.h`). Static
+  geometry is drawn with its own indices and no base vertex, so `vertexId()` is the
+  vao's vertex number on every backend. The vertex format (`qeacpVertex_t`) and
+  slot 0 are unchanged, and a draw of the same vao that does not animate (dlight,
+  fog without the bit) reads the same copy.
+- **MD3.** The side buffer holds every frame: position, normal and tangent as
+  three float4s per vertex per frame, read as the GL vertex puller reads them.
+  The draw passes the two frames (from the `RHI_SetVertexAttrib` frame offsets,
+  as `frame * vertices`) and `u_VertexLerp` in an `animation` float4; the shader
+  mixes them as `a + (b - a) * lerp`, the CPU gather's spelling, and the two
+  paths agree bit for bit. New variant bits `QEACP_GENERIC_VERTEXANIM`,
+  `QEACP_LIGHTALL_VERTEXANIM`, `QEACP_FOG_VERTEXANIM`. The 5b CPU lerp stays:
+  `r_eacpGpuAnimation 0` (latched) or `r_eacpStaticVaos 0`.
+- **IQM.** `glslMaxAnimatedBones` is now `QEACP_MAX_BONES` (128) when
+  `r_eacpGpuAnimation` is on, so the engine takes its GPU path
+  (`RB_IQMSurfaceAnimVao`). The side buffer holds each vertex's four bone indexes
+  and four weights as floats: two float4s, not the brief's `UByte4Norm` ×255
+  vertex attribute, because the side buffer leaves the vertex format alone. The
+  bone matrices come from the uniform cache (`UNIFORM_BONEMATRIX`), become three
+  rows each and are streamed per draw through a Vertex-usage `StreamingBuffers`
+  bound as a storage buffer: a Storage-usage one would be device memory with
+  staged copies. The shader blends the rows by the weights and transforms
+  normals and tangents by the cofactor matrix, as `lightall_vp` does
+  (`*_BONEANIM` bits). With `r_eacpGpuAnimation 0` the engine skins on the CPU
+  into `tess`. A skinned draw that cannot take the static path is dropped
+  (counted as skipped); that happens only with `r_eacpStaticVaos 0` and GPU
+  animation on. A bug found on the way: `tr_glsl.c` defines `USE_MODELMATRIX`
+  for bone-animated lightall too, and 5b set the model-matrix bit only for the
+  vertex-animation one, so skinned normals stayed in model space.
+- **MDR** is skinned on the CPU into `tess` by gl2 even on GL (it has no GPU path),
+  so there is nothing to port. There is no MDR in the demo data to try it on.
+- **Flares through occlusion queries.** New RHI call `RHI_TestDepths(count, xy,
+  depths, visible)`: `RB_RenderFlares` collects every flare of the view
+  (`RB_TestFlareDepths`) and asks once. GL returns `qfalse` and `RB_TestFlare` reads
+  the depth back as before. eacp (`QEacpR_TestDepths`) ends the pass, opens a
+  probe pass on the same target with `DepthAction::Resume`, draws one scissored
+  1-pixel quad per flare at the flare's depth (LessEqual, no colour or depth
+  writes) inside a `SampleCount` occlusion query, flushes the frame and reads
+  the results: one submission and wait per view with flares, not per flare.
+  Before this the RHI's depth readback returned 1.0, so every flare was
+  "visible". No occlusion queries on WebGPU (G14): the backend would decline
+  and flares would fall back to the readback.
+- **`ForwardDlight`** (`r_dlightMode 1`): lightall with `USE_LIGHT_VECTOR`, which
+  5b's `LightAllProgram` already drew; nothing to add. `r_dlightMode 2` needs the
+  dlight cube shadow maps (FBOs, 6 views per dlight), so the eacp backend
+  latches it to 1 with a warning (G31).
+- **Portals.** q3dm7's portal (the `misc_portal_surface` in front of the
+  `portal_sfx` ring) renders its camera view through `R_MirrorViewBySurface` as
+  GL does; nothing to fix. The demo maps have no mirror, so mirrors are
+  unchecked (they are the same path with a reflected view).
+- **Gate `scene` subcommand** for targeted captures: `regression\scenes\NAME.cfg`
+  run on a `devmap` server under `fixedtime 16` (deterministic game time, so GL
+  and eacp capture the same moment) with `r_gateCapture` toggled around the
+  frames to keep (README, "Targeted scenes"). Scenes: `md3lerp`, `iqm` (test model
+  outside the repo, `--assets`), `portal`.
+
+**Acceptance (5c, `win-desktop`, NVIDIA RTX 5070 Ti, D3D12; `r_hdr 0
+r_postProcess 0` throughout):**
+
+- Default gate, every frame, GL (5b's `p5b-gl`) against eacp: 800 pairs, average
+  mean diff 0.200, worst max 201, the same as 5b. eacp twice: 800/800 identical.
+  eacp with `r_eacpGpuAnimation 0` against 1: 799/800 identical, the other frame
+  (364) differs by at most 1 level.
+- SDL exe: `default`, `showcase`, `vanilla` 800/800 identical to `p5a-def`,
+  `p5a-showcase`, `p5a-vanilla`.
+- Flares (`r_flares 1`): GL against eacp 0.200 average mean (the no-flare
+  baseline); flares on against off move the frames by 0.135 on GL and 0.134 on
+  eacp, i.e. eacp draws the same flares, now occluded.
+- `r_dlightMode 1`: GL against eacp 0.200 (dlights move GL's frames by 0.294 over
+  `r_dlightMode 0`). `r_dlightMode 2` on eacp is identical to 1 (800/800).
+- Scenes (5 frames each, GL against eacp): `md3lerp` 0.155, `iqm` 0.155,
+  `portal` 0.047 average mean diff; on eacp, GPU against CPU animation: `md3lerp`
+  identical (max 0), `iqm` mean 0.001 (max 4). The 0.155 is the world around the
+  model (the same mips and filtering differences as the gate); the model itself
+  matches.
 
 ### Phase 6: removal
 
@@ -1172,8 +1256,8 @@ are as of when they were found. G25–G29 are unused.
 | G8 | Modifier keys, mouse buttons 4/5, wheel | **partial**: Windows/Linux view callbacks deliver modifier keys, macOS doesn't (dhewm3 gap 9); `MouseButton {Left,Right,Middle,Other}`, so no `MOUSE4/5` (gap 15); wheel is on view callbacks but `GameInput` has no scroll event (gap 31); `backendOwnsKeys/Mouse` are private (gap 30) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Wheel from view callbacks; file the rest |
 | G9 | Text input / IME vs positional keys | **partial**: `KeyEvent::characters` works for `SE_CHAR`; no desktop IME/composition | console typing, `SE_CHAR` | `KeyEvent::characters`, as dhewm3 did |
 | G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13). On Linux/Wayland `GPUView` stays idle while the surface is hidden (no frame callbacks) | gate captures, listen servers, net and sound stall | Windows: none needed, as D3D12's `GPUView::update` keeps ticking while minimised (checked in Phase 4). macOS and Linux: **done**, `code/eacp/FallbackTimer` steps the engine at 60 Hz after 100 ms without a `render` (early Phase 7; since 5a's integration through `View::stepWithoutFrame`, G21). `caffeinate`/`SetThreadExecutionState` during captures |
-| G11 | **EDSL uniform arrays** | **open** (README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | `Uniform<InputBuffer>` + `read4` ×4 per matrix |
-| G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **open** (per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | `InputBuffer` indexed by `vertexId`, or a hand-written `VertexLayout`; `UByte4Norm` ×255 for indexes |
+| G11 | **EDSL uniform arrays** | **workaround** (5c; README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | 5c: bone rows streamed per draw into a `Uniform<InputBuffer>`, `read4` ×3 per bone |
+| G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **workaround** (5c; per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | 5c: a storage side buffer per static vao indexed by `vertexId` (all MD3 frames; IQM indexes and weights as floats) |
 | G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **open** | `lightall` (7 bundles) | Share samplers across textures; fixed sampling per family |
 | G14 | **WebGPU**: no occlusion queries, no GPU mip generation | **open** | flares, sun rays, cubemap mips on the web | CPU mips / skip on web |
 | G15 | **D3D12 override-constant recompile**: each distinct override value set is a run-time FXC compile; precompiled DXBC covers defaults only | **open** | any `overrideConstant` changed at run time | Uniforms instead (§4) |
@@ -1187,6 +1271,8 @@ are as of when they were found. G25–G29 are unused.
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
+| G31 | **`r_dlightMode 2` (dlight cube shadow maps)** is not drawn by the eacp backend (found in 5c) | **open**, ours (not eacp's) | shadowed dlights: `R_RenderDlightCubemaps` renders 6 views per dlight into cube FBOs | The eacp backend latches it to 1 with a warning. Needs the FBO path (5d) and cube render targets (G6), with 5e/5f |
+| G32 | **Flare occlusion costs a wait per view** (found in 5c) | **open**, ours | `r_flares 1`: `QEacpR_TestDepths` flushes the frame and waits for the query results, as the GL readback stalled | Read the previous frame's results instead (a frame of latency, as Quake3e does), at the cost of the gate's determinism (R8) |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
