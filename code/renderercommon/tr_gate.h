@@ -23,6 +23,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 //                          "frame,xxh64" to <dir>/hashes.txt
 // r_gateCaptureEvery <n>   also write <dir>/frameNNNNNN.png every n-th such
 //                          frame (0 = never)
+// r_gateCaptureAll <0|1>   while 1, capture frames without the world too
+//                          (menus, console; wall-clock, so for perceptual
+//                          comparison only)
 //
 // The renderer calls R_GateMarkWorldScene() from RE_RenderScene for scenes
 // with a world model and R_GateEndFrame() from RB_SwapBuffers, after the

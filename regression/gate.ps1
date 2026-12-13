@@ -7,9 +7,21 @@
     gate.ps1 capture LABEL [--profile P] [--set CVAR VALUE]...
                                                     replay it with timedemo, hash every frame
     gate.ps1 compare A B [--perceptual]             diff two captures
+    gate.ps1 menu LABEL [--exe EXE]                 capture the main menu and the console
+                                                    (no demo; for --perceptual across backends)
 
   Profiles: default (renderergl2), showcase (gl2 with r_forceSun, SSAO,
   cubemaps, generated normal maps, parallax), vanilla (renderergl1).
+
+  --exe picks the executable in the build directory: ioquake3.exe (default)
+  or ioquake3-eacp.exe, which has renderergl2 linked in on eacp (cl_renderer
+  means nothing to it).
+
+  The menu capture is wall-clock: the frames are taken after fixed numbers of
+  frames (wait), at about 60 fps on both (com_maxfps 60 for the GL exe, the
+  display's refresh for eacp), so animated parts (the banner model, the
+  cursor, the console's slide) differ a little between runs. Compare menu
+  captures with --perceptual only.
 
   Run it in an interactive desktop session (on the Windows box: over
   `ssh win-desktop`, never `ssh win`, whose session 0 has no desktop).
@@ -80,6 +92,7 @@ usage:
   gate.ps1 record
   gate.ps1 capture LABEL [--profile default|showcase|vanilla] [--set CVAR VALUE]...
   gate.ps1 compare A B [--perceptual]
+  gate.ps1 menu LABEL [--exe ioquake3.exe|ioquake3-eacp.exe]
 '@
 	exit 2
 }
@@ -243,6 +256,71 @@ function Invoke-Capture([string]$Label, [string]$ProfileName, [string[]]$Sets) {
 	}
 }
 
+function Invoke-Menu([string]$Label, [string[]]$Sets) {
+	if ($Label -notmatch '^[A-Za-z0-9._-]+$') { throw "label '$Label' must be [A-Za-z0-9._-]" }
+
+	$out = Join-Path $CapRoot "$Box\$Label"
+	if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+	New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+	$eacp = (Split-Path $Exe -Leaf) -like '*eacp*'
+	$h = New-GameHome "menu-$Label"
+	try {
+		# frames 0-1: the main menu after 300 frames; frames 2-3: the console,
+		# 120 frames after it was opened (it has finished sliding by then)
+		$autoexec = @(
+			'set r_mode -1'
+			'set r_customwidth 640'
+			'set r_customheight 480'
+			'set r_fullscreen 0'
+			'set r_noborder 0'
+			'set s_initsound 0'
+			'set in_mouse 0'
+			'set net_enabled 0'
+			'set com_introplayed 1'
+			'set cl_renderer opengl2'
+			'set r_gateCaptureEvery 1'
+			"set com_maxfps $(if ($eacp) { 0 } else { 60 })"
+			'set r_swapInterval 0'
+		) + $Sets + @(
+			"set r_gateCapture `"$($out.Replace('\', '/'))`""
+			'wait 300'
+			'set r_gateCaptureAll 1'
+			'wait 2'
+			'set r_gateCaptureAll 0'
+			'toggleconsole'
+			'wait 120'
+			'set r_gateCaptureAll 1'
+			'wait 2'
+			'set r_gateCaptureAll 0'
+			'wait 2'
+			'quit'
+		)
+		Set-KeepAwake $true
+		$r = Invoke-Engine $h $autoexec ''
+		$log = Join-Path $h 'demoq3\qconsole.log'
+		if (Test-Path -LiteralPath $log) { Copy-Item -LiteralPath $log -Destination (Join-Path $out 'capture.log') }
+		$hashes = Join-Path $out 'hashes.txt'
+		if (-not (Test-Path -LiteralPath $hashes)) { throw "no hashes.txt was written, see $(Join-Path $out 'capture.log')" }
+		$frames = @(Get-Content -LiteralPath $hashes).Count
+		@(
+			"label=$Label"
+			'mode=menu'
+			"box=$Box"
+			"date=$((Get-Date).ToString('s'))"
+			"exe=$Exe $((Get-Item $Exe).LastWriteTime.ToString('s')) sha256=$((Get-FileHash $Exe).Hash.ToLowerInvariant())"
+			"frames=$frames"
+			"seconds=$([math]::Round($r.Seconds, 1))"
+			"exit=$($r.ExitCode)"
+			'autoexec:'
+		) + ($autoexec | ForEach-Object { "  $_" }) | Set-Content -LiteralPath (Join-Path $out 'meta.txt') -Encoding ascii
+		Write-Host ("captured {0} menu frames with {1} in {2:N1}s -> {3}" -f $frames, (Split-Path $Exe -Leaf), $r.Seconds, $out)
+	} finally {
+		Set-KeepAwake $false
+		Remove-GameHome $h
+	}
+}
+
 function Resolve-Capture([string]$NameOrPath) {
 	if (Test-Path -LiteralPath (Join-Path $NameOrPath 'hashes.txt')) { return (Resolve-Path $NameOrPath).Path }
 	$d = Join-Path $CapRoot "$Box\$NameOrPath"
@@ -354,6 +432,7 @@ for ($i = 1; $i -lt $args.Count; $i++) {
 	switch -Regex ($args[$i]) {
 		'^--?profile$' { $i++; $profileName = $args[$i]; break }
 		'^--?perceptual$' { $perceptual = $true; break }
+		'^--?exe$' { $i++; $Exe = Join-Path $Build $args[$i]; break }
 		'^--?set$' { $sets += "set $($args[$i + 1]) `"$($args[$i + 2])`""; $i += 2; break }
 		'^-' { Write-Host "unknown option $($args[$i])"; Show-Usage }
 		default { $positional += $args[$i] }
@@ -365,6 +444,10 @@ switch ($command) {
 	'capture' {
 		if ($positional.Count -ne 1) { Show-Usage }
 		Invoke-Capture $positional[0] $profileName $sets
+	}
+	'menu' {
+		if ($positional.Count -ne 1) { Show-Usage }
+		Invoke-Menu $positional[0] $sets
 	}
 	'compare' {
 		if ($positional.Count -ne 2) { Show-Usage }

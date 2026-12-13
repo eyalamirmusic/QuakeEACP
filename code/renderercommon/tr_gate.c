@@ -38,6 +38,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 cvar_t *r_gateCapture;
 static cvar_t *r_gateCaptureEvery;
+static cvar_t *r_gateCaptureAll;
 
 static FILE *gateHashes;
 static char gateDir[MAX_OSPATH];
@@ -313,6 +314,8 @@ void R_GateRegister( void ) {
 	ri.Cvar_SetDescription( r_gateCapture, "Regression gate: directory to append per-frame hashes (hashes.txt) to. Empty disables." );
 	r_gateCaptureEvery = ri.Cvar_Get( "r_gateCaptureEvery", "30", CVAR_PROTECTED );
 	ri.Cvar_SetDescription( r_gateCaptureEvery, "Regression gate: also write a PNG every N captured frames (0 = never)." );
+	r_gateCaptureAll = ri.Cvar_Get( "r_gateCaptureAll", "0", CVAR_PROTECTED );
+	ri.Cvar_SetDescription( r_gateCaptureAll, "Regression gate: capture frames without the 3D world too (menus, console), while set." );
 }
 
 void R_GateShutdown( void ) {
@@ -336,8 +339,9 @@ void R_GateEndFrame( gateReadPixels_t readPixels ) {
 	uint64_t hash;
 
 	// only frames that drew the world: menus, the console and loading
-	// screens run on wall-clock time
-	if ( !gateWorldScene ) {
+	// screens run on wall-clock time. r_gateCaptureAll takes them anyway, for
+	// a script that sets it around the frames it wants (gate.ps1 menu).
+	if ( !gateWorldScene && !r_gateCaptureAll->integer ) {
 		return;
 	}
 	gateWorldScene = qfalse;
