@@ -114,4 +114,12 @@ target_include_directories(${QEACP_RENDERER_GL2_TARGET} PRIVATE
 target_compile_definitions(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${_qeacp_renderer_definitions})
 target_compile_options(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${RENDERER_COMPILE_OPTIONS})
 
+# What the GL renderers link, less SDL and OpenGL: when the SDL client is built
+# too (QEACP_PLATFORM=BOTH), RENDERER_LIBRARIES carries SDL2 (sdl.cmake) and,
+# on macOS, the OpenGL framework (macos.cmake). Left in, the eacp exe needed
+# @executable_path/libSDL2-2.0.0.dylib, which its .app does not have.
 set(QEACP_RENDERER_GL2_LIBRARIES ${RENDERER_LIBRARIES})
+if(SDL2_LIBRARIES)
+    list(REMOVE_ITEM QEACP_RENDERER_GL2_LIBRARIES ${SDL2_LIBRARIES})
+endif()
+list(REMOVE_ITEM QEACP_RENDERER_GL2_LIBRARIES "-framework OpenGL")
