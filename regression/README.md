@@ -89,6 +89,46 @@ Each capture goes to `<captures>\<box>\<label>\`:
 - `meta.txt`: profile, renderer DLL hash, demo hash, the timedemo line and the
   pinned state
 
+## Usage (macOS and Linux)
+
+`gate.sh` is the POSIX twin of `gate.ps1`: the same subcommands, autoexec,
+pinned state, profiles, demo and capture layout, so a capture from either
+compares with either. `--exe` names the executable without `.exe`
+(`ioquake3`, the default, or `ioquake3-eacp`); on macOS the binary inside
+`NAME.app` is used.
+
+```sh
+regression/gate.sh capture metal1 --exe ioquake3-eacp --set r_hdr 0 --set r_postProcess 0
+regression/gate.sh compare metal1 metal2                  # exit 1 if any frame moved
+regression/gate.sh compare metal1 ~/caps/p5b-gl --perceptual
+regression/gate.sh menu eacp --exe ioquake3-eacp
+```
+
+- `--perceptual` runs `python3 -I` with the standard library only (zlib), no
+  Pillow or numpy. It prints the same per-frame table and summary as
+  `gate.ps1`, plus the average share of differing pixels, the worst mean and
+  how many frames have a max over 128, 65-128 and 1-64. 800 frames take
+  about 40 s.
+- `compare` takes a label under `<captures>/<box>/` or a capture directory, and
+  reads Windows `hashes.txt` (CRLF) too.
+- Defaults: `QEACP_BUILD` `<repo>/build/Release`, `QEACP_DEMO_DATA`
+  `~/Data/q3demo`, `QEACP_CAPTURES` `~/Data/QuakeEACP-captures`, `GATE_TIMEOUT`
+  300. `<box>` is `hostname -s`, lower case.
+- A run refuses a homepath inside `~/.q3a`, `~/Library/Application Support`,
+  `~/Documents` or `$XDG_DATA_HOME` (`~/.local/share`).
+- The display is held awake with `caffeinate -w` (macOS) or `systemd-inhibit`
+  (Linux) while the engine runs.
+- It needs a display. On macOS a locked screen is fine (Metal keeps
+  presenting). On Linux, with the desktop session locked, run a headless
+  compositor and point `WAYLAND_DISPLAY` at it, **with `--no-lockscreen`**: a
+  `kwin_wayland --virtual` without it locks itself, stops the frame callbacks,
+  and the G10 fallback timer then steps frames that draw nothing.
+
+  ```sh
+  kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --socket wayland-gate &
+  WAYLAND_DISPLAY=wayland-gate regression/gate.sh capture vk1 --exe ioquake3-eacp
+  ```
+
 ## What is pinned
 
 - **Every run gets a fresh, throwaway `fs_homepath`** under
@@ -110,7 +150,12 @@ Each capture goes to `<captures>\<box>\<label>\`:
   - `nextdemo quit`
 - Each run is a cold process start, so auto-exposure history begins the same
   way every time.
-- The display is held awake with `SetThreadExecutionState` for the run.
+- The display is held awake with `SetThreadExecutionState` for the run
+  (`caffeinate`/`systemd-inhibit` in `gate.sh`).
+- Hashes compare within one build, box and backend. Perceptual comparisons
+  are also best kept within one CPU architecture: around frames 356-366 the
+  bots' animation differs between arm64 and x86_64 captures whatever the
+  renderer (plan.md, G51).
 
 Changing the pinned state, the QVMs or the demo changes every hash. Recapture
 both sides of a comparison after any of them change.

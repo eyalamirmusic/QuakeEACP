@@ -12,8 +12,8 @@ renderergl2 at a 100% identical gate (2), the software mixer on MakeASound for b
 executables (3), and `ioquake3-eacp` on the eacp host with a null renderer (4).
 Phases 5a (renderergl2 on an eacp RHI: frame, 2D, menu and console) and 5b (the
 world, LDR, with fogpass and dlights) are done on Windows (D3D12). 5a's menu and
-console also render on Metal (macOS) and Vulkan (Linux); 5b has not been run on
-Metal or Vulkan yet. Early Phase 7: the null-renderer `ioquake3-eacp` and `ioq3ded`
+console also render on Metal (macOS) and Vulkan (Linux), and so does 5b's world
+(Phase 5, "5b on Metal and Vulkan"; `regression/gate.sh` is the POSIX gate). Early Phase 7: the null-renderer `ioquake3-eacp` and `ioq3ded`
 build and run on Linux (aarch64, Vulkan/Wayland) and macOS (Metal `.app`, native or
 universal), and the macOS/Linux hosts have the G10 fallback timer (see Phase 7's
 as-built note). All of it is on `main`. Next are Phase 5c (GPU vertex animation, IQM
@@ -744,7 +744,7 @@ captures):
   indexes as `UByte4Norm` ×255, G12), `ForwardDlight` (lightall with a dlight), flares
   through an occlusion query instead of the depth readback (none on WebGPU, G14), and
   a check of 5b's portals and mirrors (`R_MirrorViewBySurface` views), which the 5b
-  acceptance did not exercise. Also run 5b on Metal and Vulkan.
+  acceptance did not exercise. (5b on Metal and Vulkan: done, see below.)
 - **5d: HDR pipeline.** `renderFbo` RGBA16F, MSAA + resolve, the depth prepass with
   `colorWriteMask::none`, `calclevels4x` auto-exposure, tonemap, gamma and overbright
   in the final blit, screenshots and `video` through `Texture::read`. **Acceptance:**
@@ -945,6 +945,68 @@ host changes in):**
   `win-desktop` (GL with the same cvars: 882 fps). `com_speeds` backend
   time averages 1.75 ms per frame with static vaos and 1.82 ms without
   (millisecond-granular counters, so only indicative).
+
+**5b on Metal and Vulkan.** The gate demo with `r_hdr 0 r_postProcess 0
+r_gateCaptureEvery 1`, captured with the new `regression/gate.sh` (the POSIX
+twin of `gate.ps1`; its `compare --perceptual` gives exactly `gate.ps1`'s
+numbers on `p5b-eacp1` against `p5b-gl`: 0.200, 18.22%, worst max 201,
+10/419/371). The demo is the Q3A demo pak's q3dm7 everywhere, so the Windows
+captures (`p5b-gl`, `p5b-eacp1` on `win`) compare directly. Branch
+`phase5b-unix`.
+
+- **macOS** (built and run on `macbook`: M5 Max, Metal, a `QEACP_PLATFORM=BOTH`
+  build, screen locked, which Metal does not mind): two captures 800/800
+  identical, 801 timedemo frames at 119 fps (the 120 Hz display, G16). Against
+  the SDL/GL `ioquake3.app` on the same box (`r_hdr 0 r_postProcess 0`):
+  average mean diff 0.199, 19.7% of pixels differing, worst max 253 (21 frames
+  over 128, 373 between 65 and 128, 406 at 64 or under), worst mean 0.78
+  (frame 268, the lava). That is 5b's D3D12-against-GL result (0.200, 18.2%,
+  worst mean 0.86 on the same frames).
+- **Linux** (`linux`: M1 Max, Vulkan via Asahi, an EACP-only build, under a
+  headless `kwin_wayland --virtual --no-lockscreen` because the KDE session
+  was locked): two captures 800/800 identical (after the host fix below), 801
+  frames at 60 fps. There is no GL client on the box (no SDL2 development
+  files), so its GL reference is macOS's (same architecture, same QVMs):
+  average mean 0.200, 19.7% of pixels, worst max 253, worst mean 0.78 (frame
+  268).
+- **Vulkan against Metal**: average mean diff 0.003, 0.19% of pixels, worst
+  mean 0.008. The worst max (180, and 28 frames over 128) is one or two
+  pixels on an edge; the rest is ±1 rounding scattered over the world.
+- **Against the Windows captures**: Metal against D3D12 0.136 (18.0% of
+  pixels), Vulkan against D3D12 0.134; against Windows GL 0.299 and 0.298. The
+  outliers are frames 356-366 (worst mean 6.5, frame 363), where a bot's
+  animation pose differs. macOS GL against Windows GL has the same outlier
+  (0.179 on average, worst mean 6.54 at frame 363), and Metal and Vulkan
+  match each other there, so it is arm64 against x86_64, not a backend (G51).
+  The rest is ±1 filtering differences between the GPUs over the whole world.
+- **No Metal- or Vulkan-specific renderer fixes were needed**: nothing in
+  `code/renderergl2/eacp/` changed. Two fixes outside it:
+  - CMake: in a `BOTH` build the eacp exe linked SDL2 (and on macOS the OpenGL
+    framework) through `RENDERER_LIBRARIES`, which `renderer_gl2_eacp.cmake`
+    passed on whole. The `.app` has no `libSDL2-2.0.0.dylib`, so it would not
+    start (`dyld: Library not loaded`). `QEACP_RENDERER_GL2_LIBRARIES` now
+    drops both; `otool -L` shows no SDL or OpenGL. (A Windows `BOTH` build
+    gets the same list; not checked there, where `SDL2.dll` sits beside the
+    exe anyway.)
+  - Host (`code/eacp/in_eacp.c`): on Wayland the renderer's first window
+    resize to the mode (640x480) did not stick (G50); `IN_Frame` saw the
+    window differ from `vidWidth` and ran a `vid_restart` a second later, in
+    the middle of the timedemo: the hash count restarted, 765-772 frames
+    instead of 800, and two runs disagreed. With a fixed `r_mode`, which
+    draws at the mode's size and stretches it over the window anyway,
+    `IN_Frame` now asks for the mode's size again instead of restarting; only
+    `r_mode -2` restarts. Metal's hashes are unchanged by it.
+- Also seen: a `kwin_wayland --virtual` started without `--no-lockscreen`
+  locks itself; the display link then stops and the G10 fallback timer steps
+  frame-less frames (black, and not hashed). The README says to pass it.
+- Menu (`gate.sh menu`, `macbook`): Metal against GL mean 5.6 (menu) and 4.2
+  (console), all in the banner's flames and the console's background
+  (wall-clock animation; this display runs at 120 Hz, the GL capture at
+  `com_maxfps 60`). The rest of the menu matches. Vulkan's menu run captured
+  its 10 frames and exited 0.
+- Not verified: a Windows build of the two fixes (small; the `in_eacp.c` path
+  is shared), Metal on studio (all macOS work ran on `macbook`), an unlocked
+  KDE session on Linux, X11.
 
 ### Phase 6: removal
 
@@ -1187,6 +1249,8 @@ are as of when they were found. G25–G29 are unused.
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
+| G50 | **Wayland: a `Window::setSize` right after the window maps does not stick** (found running 5b on Vulkan, under a headless KWin) | **workaround** | `GLimp_Init` resizes the 2560x1440 window to the mode (640x480); the window keeps its old size until a second request. Likely a configure that still names the old size, which `WaylandWindow::configure` takes as the floating size (not traced further). The host's resize check then ran a `vid_restart` mid-timedemo | `IN_Frame` asks for the mode's size again with a fixed `r_mode` instead of restarting (only `r_mode -2` restarts). eacp: ignore a configure size older than the client's last `setSize` for a floating window, or let `setSize` win (eacp issue 22) |
+| G51 | **Captures differ between arm64 and x86_64 whatever the renderer** (found running 5b on Metal and Vulkan) | **open, by nature** | perceptual comparisons against the Windows captures: frames 356-366 of the gate demo show a bot in a different animation pose (worst mean 6.5), GL against GL as much as Metal/Vulkan against D3D12 | Compare backends within one architecture (macOS GL is the reference for Metal and Vulkan), or read the 356-366 window as known. The cause (the QVM interpreter on arm64 against the x86_64 JIT, or libm) is not investigated |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
@@ -1233,6 +1297,8 @@ are as of when they were found. G25–G29 are unused.
     it, a use-after-free (G24)
 21. A texture created with `mipLevels` and null pixels is invalid without a word:
     a debug message, or null pixels meaning "levels uploaded later" (G30)
+22. Wayland `Window::setSize` on a mapped floating window can be undone by a
+    configure that still names the old size (G50)
 
 ---
 
