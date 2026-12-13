@@ -18,20 +18,18 @@ it is verified on Windows (D3D12), macOS (Metal, on `macbook`) and Linux (Vulkan
 with `regression/gate.ps1` and its POSIX twin `regression/gate.sh` (Phase 5,
 "Integration of 5c/5d (cross-platform)" and "Acceptance (5e)"). Early Phase 7: the
 null renderer and `ioq3ded` build and run on Linux and macOS, which have the G10
-fallback timer. 5e is on branch `phase5e` (pushed, not merged into `main`);
-everything before it is on `main`. eacp is pinned to `43de65c4`
-(`cmake/Eacp.cmake`); 5e needed no eacp change.
+fallback timer. 5e is merged into `main`. 5f-A (SSAO, `r_shadowBlur`, pshadows,
+sun rays, bokeh, greyscale) is on branch `phase5f-a` (pushed, not merged; see "As
+built (notes from 5f-A)"). eacp is pinned to `43de65c4` (`cmake/Eacp.cmake`);
+neither 5e nor 5f-A needed an eacp change.
 
 **Where to resume.**
 
 - **Next steps, in order:**
-  1. Merge `phase5e` into `main` (5e, sun shadows, is done; see "As built (notes
-     from 5e)").
-  2. **5f:** SSAO, cubemaps (G6, G13), pshadows, sun rays, bokeh, greyscale; also
-     `r_dlightMode 2` (G31, with `shadowfill`) and the sun's depth blur
-     (`r_shadowBlur`, forced 0: SSAO's `depthBlur` programs). The depth SSAO reads
-     is there since 5e (the MSAA depth resolve and the direct-to-window depth
-     copy, `QEacpR_CopyDepth`).
+  1. Merge `phase5f-a` into `main` (5f-A is done; see "As built (notes from
+     5f-A)" and "Acceptance (5f-A)").
+  2. **5f-B:** cubemaps (G6, G13) and `r_dlightMode 2` (G31, with `shadowfill`),
+     on branch `phase5f-b`. Its program ids count down from 127, 5f-A's up from 8.
   3. **5g** vanilla mode, then **Phase 6** (removal), then the rest of **Phase 7**
      (web, CI, the "Not verified yet" list).
 - **Loose ends:**
@@ -49,6 +47,9 @@ everything before it is on `main`. eacp is pinned to `43de65c4`
   - 5e was run with the engine's default sun (`r_forceSun 1`) only, on the demo
     maps (none has a `q3gl2_sun`); its variants (`r_sunlightMode 2`,
     `r_shadowFilter 2`, `r_shadowCascadeZFar 0`) on D3D12 only. G53, G54.
+  - 5f-A: G55 (SSAO's per-pixel noise is each compiler's own) and G56 (sun rays
+    weaker on macOS, GL and Metal alike; not investigated). Bokeh is reachable
+    only through the test cvar `r_forceBlurFactor`.
 - **Machines and data.** How to run the gate is in `regression/README.md` (Windows,
   macOS/Linux, targeted scenes, the headless KWin). Where:
   - Windows: build on `ssh win` in `C:\Code\QuakeEACP` with
@@ -801,7 +802,10 @@ captures):
   G1) in the generic program, and lightall's sun. Not `shadowfill` (it draws only
   `r_dlightMode 2`'s cube views, G31) nor the depth blur (`r_shadowBlur`, off by
   default: SSAO's programs, 5f).
-- **5f: SSAO, cubemaps, pshadows, post FX.** SSAO at quarter resolution with blurs.
+- **5f: SSAO, cubemaps, pshadows, post FX** (split in two: 5f-A, SSAO, the depth
+  blur, pshadows, sun rays, bokeh and greyscale, is done on D3D12, Metal and
+  Vulkan, see "As built (notes from 5f-A)"; 5f-B is cubemaps and `r_dlightMode
+  2`). SSAO at quarter resolution with blurs.
   Cubemap capture into a cube render target with per-face passes and
   `generateMipmaps` (not sRGB on D3D12, not on WebGPU), used by `lightall` with box
   parallax (watch the 8-slot texture+sampler budget, G13). Pshadows, sun rays (an
@@ -1411,6 +1415,122 @@ of pixels), and the shadows land where GL's do:
   precision (D32F planes against GL's D24; emulating D24 in the shaders changed
   nothing measurable) accounts for it.
 
+**As built (notes from 5f-A; built on branch `phase5f-a`):** 5f was split in two
+parts built side by side: A (this: SSAO, `r_shadowBlur`, pshadows, sun rays,
+bokeh, greyscale) and B (cubemaps and `r_dlightMode 2`, branch `phase5f-b`).
+
+- **Program ids.** A's new programs take ids from 8 up, in order (`depthBlur` 8,
+  `ssao` 9, `pshadow` 10, `bokeh` 11, `greyscale` 12); B numbers its own from the
+  top of the key's range (`QEACP_PROGRAM_COUNT - 1`, 127) down, so the two merge
+  without renumbering. The programs are in `EacpEffectShaders.h`, recognised by
+  address (`EacpResolveProgram5fA` in `tr_rhi_eacp.c`), their uniforms from the
+  engine's cache, as before.
+- **What is no longer forced off:** `r_ssao`, `r_shadowBlur`, `r_drawSunRays` and
+  `r_shadows 4` (`cg_shadows`, which is the cvar renderergl2's `r_shadows` reads:
+  `cg_shadows 4` turns pshadows on). `r_cubeMapping 0` stays (B's).
+- **The view's linear depth (`tr.hdrDepthImage`).** `RB_DrawSurfs` fills it with
+  `FBO_BlitFromTexture(tr.renderDepthImage)`, a texturecolor blit whose *source
+  is a depth image*. That is a texturecolor variant (`QEACP_TEXTURECOLOR_DEPTH`,
+  `TextureColorDepthProgram`): the C half sees a depth image on `TB_COLORMAP` and
+  passes the target holding its plane (`EacpDepthPlane`), sampled nearest at
+  GL's (s, 1 - t). The variant bit is 0 for every other texturecolor draw, so
+  their keys are unchanged. The depth it reads is 5e's (the MSAA resolve or the
+  direct-to-window copy), which `EacpViewDepthIsRead` now also keeps for
+  `r_drawSunRays` (the sun rays' FBO uses `tr.renderDepthImage`).
+- **SSAO** (`SsaoProgram`): `ssao_fp.glsl` at quarter resolution, three Poisson
+  taps rotated by the GLSL's coordinate-seeded angle, the slope test with
+  `dfdx`/`dfdy`. **`depthBlur`** (`DepthBlurProgram`, four variants: vertical, and
+  without the depth test): SSAO's two blurs and, with `r_shadowBlur 1`, the sun
+  mask's. Both compute in GL's texture coordinates and only flip the reads, so
+  the rotation and the derivatives see GL's numbers; `dFdy`'s sign flip cancels in
+  the slope ratios (depth over texture coordinate). The SSAO multiply onto the
+  view and the blurs' quads are the engine's own blits (texturecolor).
+- **Pshadows** (`PshadowProgram`, `cg_shadows 4`): the 512x512 depth maps are G40's
+  dummy-RGBA8 targets as the sun's (`tr.pshadowFbos[]`, filled by the generic
+  programs like the cascades); `ProjectPshadowVBOGLSL` lays them over the world
+  with USE_PCF and USE_DISCARD: four nearest taps of the plane tested against 1.0
+  (GL filters it, but the test is against the far plane, so only the map's edge
+  texels can differ), the discard a `setDiscardBelow` after the taps (uniform
+  control flow), fixed sampling.
+- **Sun rays and their occlusion query.** `glRefConfig.occlusionQuery` is reported
+  when the device has them; the engine creates two queries (`tr.sunFlareQuery`)
+  and reads the previous frame's, as on GL. `RHI_*OcclusionQuery` map a GL id to
+  an eacp `OcclusionQueries` set of one: Begin ends the open pass, the next pass
+  (the one `RB_DrawSun`'s quad opens, into `tr.sunRaysFbo`) names the set and
+  counts into it, End ends that pass. `RHI_GetQueryResult` is `result(0)`, which
+  waits for the frame that wrote it (always the previous one, so no stall in
+  practice); a query whose Begin..End drew nothing (no sky in view) reads 0.
+  `RHI_QueryResultAvailable` is always true. The radial blurs and the composite
+  are texturecolor blits. No occlusion queries on WebGPU (G14): there
+  `glRefConfig.occlusionQuery` is off and the engine draws the rays whenever the
+  sun is in front of the view, occluded or not (untested).
+- **Bokeh** (`BokehProgram`). `RB_BokehBlur` only runs when the refdef's
+  `blurFactor` is non-zero, which only a mod's `refdefex_t` sets (no baseq3
+  cgame does), so the shared engine has a new test cvar, **`r_forceBlurFactor`**
+  (`CVAR_CHEAT`, default 0: the refdef's own value is used when the game passes
+  one). Above 0.2 (blur > 2) the bokeh program runs; 0.004-0.2 are the engine's
+  crossfades (texturecolor).
+- **Greyscale** (`GreyscaleProgram`): `RB_DrawGreyscale`, only when a texture-backed
+  `tr.renderFbo` exists (HDR or MSAA) and `r_greyscale` > 0. Its quad is in
+  pixels and the vertex turns it into clip space with `r_FBufScale`, which GL's
+  shader header prints with `%f`; the C half rounds it the same way.
+- **Texture slots (G13):** SSAO 1, `depthBlur` 2, pshadow 1 depth, bokeh 1,
+  greyscale 1.
+- **Variant bits:** `depthBlur` 2 (`0x3`), texturecolor 1 (the depth source); the
+  others none. Pshadow's sampling bits are fixed (0), like shadowmask's.
+- **Counters:** `gfxmeminfo` prints the 5f-A draws (ssao, depthBlur, pshadow,
+  bokeh, greyscale, depth blits) and the occlusion queries begun.
+
+**Acceptance (5f-A)**, every frame of the gate demo (`r_gateCaptureEvery 1`,
+`--perceptual`), GL against eacp with the same cvars, one feature at a time
+(`--set` after the default profile, so `r_drawSunRays 1` overrides the gate's
+pin). "Baseline" is the same pair without the feature: D3D12 0.007 (1.97% of
+pixels), Metal 0.002 (0.36%), Vulkan against macOS's GL 0.004 (0.40%). How much
+each feature moves GL's own picture is in brackets.
+
+- **Windows** (`win` build, `win-desktop` RTX 5070 Ti, D3D12; captures `p5fa-gl-*`
+  and `p5fa-eacp-*` in `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\`):
+  - SSAO (`r_ssao 1`) [2.27, 40%]: average mean **0.168**, 20.2% of pixels, worst
+    frame 0.63 (360; frames 358-366 by 0.6, 40-46% of pixels by a level or two),
+    max 190: the per-pixel noise (G55); the two pictures are the same to the eye.
+    With MSAA (`r_ext_framebuffer_multisample 4`): 0.350, 26%, worst 1.09 (360).
+    With `r_hdr 0 r_postProcess 0`: 0.004 (SSAO is applied in `RB_PostProcess`,
+    so neither draws it there; the passes still run).
+  - Sun with `r_shadowBlur 1` (`r_forceSun 1`) [0.095 on top of the sun]:
+    **0.012**, 2.40%, worst 0.06 (194; the sun alone is 0.022, 5e).
+  - Pshadows (`cg_shadows 4`) [0.136, 0.31%, worst 9.3 at frame 596, against
+    `cg_shadows 0`]: **0.007**, 1.97%, worst 0.03: the baseline.
+  - Sun rays (`r_drawSunRays 1`) [0.137, worst 5.7 at frame 183]: **0.007**,
+    1.97%; with `r_forceSun 1` as well 0.022 (the sun's 5e number).
+  - Bokeh (`r_forceBlurFactor 0.3`, the bokeh program) [2.82, 91%]: **0.007**,
+    2.09%; the crossfades (0.05 and 0.15) 0.007, 1.98% and 2.11%.
+  - Greyscale (`r_greyscale 0.5`) [6.61, 96%]: **0.008**, 1.82%; `r_greyscale 1`
+    0.008, 0.84%; `r_greyscale 1` with MSAA and `r_hdr 0` (MSAA's renderFbo is
+    what draws it there) 0.123, 4.5%, worst 0.25 (MSAA's own baseline, 5d/5e:
+    about 0.085-0.11).
+  - eacp hash gate: the default profile, `r_hdr 0 r_postProcess 0` and the 5e sun
+    are 800/800 identical to `main`'s captures (`p5e-eacp-def`,
+    `p5e-eacp-def-ldr`, `p5e-eacp-sun1`); two cold runs with the sun and two with
+    SSAO are 800/800 identical.
+- **macOS** (`macbook`, M5 Max, Metal; GL is the SDL `ioquake3.app`;
+  `p5fa-mac-*`): SSAO **0.068** (10.0%, worst 0.29 at 586; the feature moves both
+  by 2.27), sun with `r_shadowBlur` **0.008** (1.33%, worst 0.05 at 392), pshadows
+  0.002 (0.36%), sun rays 0.002 (0.36%; with the sun 0.017), bokeh 0.002 (0.37%),
+  bokeh crossfade 0.002, greyscale 0.5 and 1: 0.002 and 0.003. The default,
+  `r_hdr 0 r_postProcess 0` and the sun are 800/800 identical to `main`'s
+  (`p5e-mac-eacp-*`); two cold runs with the sun and with SSAO 800/800.
+- **Linux** (`linux`, M1 Max, Vulkan, headless KWin; the GL reference is macOS's,
+  copied over; `p5fa-vk-*`): SSAO **0.128** (18.1%, worst 0.48 at 364), sun with
+  `r_shadowBlur` **0.010** (1.41%), pshadows 0.004 (0.40%), bokeh 0.003 (0.44%;
+  the crossfade the same), greyscale 0.5 and 1: 0.004 (0.37% and 0.19%); sun
+  rays 0.118 (1.95%, worst 3.9 at 184): Vulkan draws them as D3D12 and Windows GL
+  do, macOS's GL and Metal draw them weaker (G56). The default, `r_hdr 0
+  r_postProcess 0` and the sun are 800/800 identical to `main`'s
+  (`p5e-vk-*`); two cold runs with the sun and with SSAO 800/800.
+- **Not run:** SSAO and pshadows with a map's own `q3gl2_sun`; `r_ssao` with
+  `r_shadowBlur` and `cg_shadows 4` together; MSAA on Metal and Vulkan for 5f-A's
+  features; bokeh from a mod's `refdefex_t` (only the test cvar).
+
 ### Phase 6: removal
 
 All of this happens once the eacp build passes the default, showcase and vanilla
@@ -1661,6 +1781,8 @@ are as of when they were found. G25–G29, G33–G39 and G41–G49 are unused. G
 | G52 | **Scene captures (`gate scene`) are not repeatable with HDR on** (found integrating 5c/5d) | **open**, gate method (not a renderer bug) | `RB_ToneMap` recomputes the target levels only every 6th `tr.frameCount`, and the count at a scene's capture depends on how many frames the map load drew, so two runs of one exe can tonemap with different levels: the `portal` scene (a bright animated portal) moved 3-10 in mean between runs of the same exe on D3D12 and Vulkan, `md3lerp` 0.27 on Metal. On Metal (only), a run also sometimes lands one fixed-time frame off, shifting time-animated shaders (the torch, the portal's lights) by the same amount, even with `r_autoExposure 0` | Compare scenes with `--set r_autoExposure 0` (then the same exe is repeatable, and GL against eacp is 0.002-0.005), and read a Metal GL-against-eacp scene diff of about 0.27 as this; the timedemo gate is unaffected (cold start, frames by snapshot). A fix: a scene autoexec that pins the levels phase, or the Metal host's frame stepping (G10/G21) looked at |
 | G53 | **Sun shadow edges differ from GL's by a level or two** (found in 5e) | **open, by nature** (not a bug found) | `r_forceSun 1` GL against eacp: 0.017-0.022 average mean against 0.002-0.007 without the sun; the worst frames (194-196, 384-395, about 9% of pixels) are shadow edges and, when the player stands on an edge, the whole view weapon (its mask is one point a few units ahead of the eye, so it takes one edge value) | Measured on D3D12: not the PCF rotation (`r_shadowFilter 0` gives 0.019 against 0.022) and not depth precision (eacp's depth planes are 32-bit float on every backend, GL's 24-bit fixed; quantising the cascades, the reference and the view's depth to 24 bits changed nothing measurable, so it was not kept). Left: the hardware comparison filter's sub-texel weights and rounding, which differ between APIs as between drivers |
 | G54 | **A depth copy is a draw** (found in 5e) | **open**, ours; eacp has no depth blit or copy | the MSAA depth resolve and the direct-to-window depth copy (`QEacpR_CopyDepth`): a pass with a full-plane quad writing fragment depth, only when the view's depth is read (sun, SSAO); and the frame target is always `sampleableDepth`, which on D3D12 is a typeless resource and a pair of barriers per pass that attaches it | Make the frame target sampleable only when `r_hdr 0` without MSAA has a sun (a redefinition, as targets are now); eacp: `Frame::copyDepth` (and a depth resolve), which D3D12 and Vulkan have natively |
+| G55 | **SSAO's noise is not GL's, pixel for pixel** (found in 5f-A) | **open, by nature** (not a bug found) | `r_ssao 1` GL against eacp: average mean 0.07 (Metal) to 0.17 (D3D12) over 10-20% of pixels, against 0.002-0.007 without SSAO; with MSAA 0.35 on D3D12 | `ssao_fp.glsl` rotates its taps per pixel by `mod(123456789., 1e-7 + 256. * dot(tex, r))` and its `sin`/`cos`: a float32 quotient near 10^4 whose rounding (FMA contraction, the driver's compiler, `sin` of an argument in the thousands) decides the angle, so each backend's compiler draws its own noise of the same strength. The SSAO itself is the same picture (the feature moves GL by mean 2.27 over 40% of pixels, eacp by 2.28). Would need a hash-based rotation in both GLSL and EDSL to match exactly |
+| G56 | **Sun rays are weaker on macOS, on GL and Metal alike** (found in 5f-A) | **open**, not investigated | `r_drawSunRays 1` changes the picture by mean 0.036 on macOS (GL and Metal: the same numbers) and 0.137-0.140 on Windows GL, D3D12 and Vulkan (worst frame 183: 2.06 against 5.7-5.8), so Vulkan against macOS's GL reference reads 0.118 | Each backend matches its own platform's GL (D3D12 0.007, Metal 0.002), so not an eacp backend bug; something platform-dependent before the backend (the window, the sun-ray FBO formats). Compare Vulkan with a Linux GL build to place it |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
