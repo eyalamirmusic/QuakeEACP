@@ -6,9 +6,11 @@ Moving ioquake3 (fork `eyalamirmusic/QuakeEACP`, upstream `ioquake/ioq3`, mapped
 GPU) and [MakeASound](https://github.com/eyalamirmusic/MakeASound) (audio device
 I/O). The template is the dhewm3 port: `git -C ~/Code/dhewm3 show 1b8e61d^:plan.md`.
 
-**Status: planning. Nothing is built yet.** The first milestone is Phase 0: a
-cross-platform CMake build that pulls in eacp and MakeASound, with Windows/MSVC first
-(the `win` box).
+**Status: Phases 0–4 are done on Windows** (`win`, `win-desktop`): the CMake build
+with eacp and MakeASound (0), the regression gate (1), the renderer seam under
+renderergl2 at a 100% identical gate (2), the software mixer on MakeASound for both
+executables (3), and `ioquake3-eacp` on the eacp host with a null renderer (4). Next is
+Phase 5, the eacp backend for renderergl2. macOS and Linux are not built yet (Phase 7).
 
 **Decided going in (from the brief):**
 
@@ -677,6 +679,23 @@ Lift PureDOOM's and dhewm3's shape into `code/eacp/`:
 - The engine boots first with a **null RHI**: it draws nothing but swaps, so console,
   menus, map load, demo playback, sound and input can be checked before any pixel.
 
+**As built (notes from Phase 4):**
+
+- **Pacing and G10.** `QEACP_Frame` (one `Com_Frame`) runs only from
+  `GPUView::update`. On Windows that is enough: D3D12's `GPUView::update` was checked
+  to keep ticking while the window is minimised, so the Windows host has no fallback
+  timer. The macOS display link stops when the window is minimised, ordered out or
+  fully covered (G10), so the macOS host (Phase 7) needs a fallback timer that keeps
+  calling `QEACP_Frame` while the view is not updating.
+- `update` is capped at the display rate (G16), and so is `timedemo`.
+- The null renderer is `code/eacp/tr_null.c`, a whole `refexport_t` linked
+  statically. The window/GL half (`GLimp_*`, `tr_rhi_window.h`) arrives with Phase 5.
+- Sound is Phase 3's `snd_makeasound.cpp` (the static library both clients link).
+  `null/null_snddma.c` can't be linked beside the real sound system, because it also
+  defines `S_RegisterSound` and friends. `snd_openal.c` stays in the build without
+  `USE_OPENAL`, because `snd_main.c` calls its `S_AL_Init` stub. Both go in Phase 6.
+- Keyboard and mouse gaps found on the way: G17, G18 and G19.
+
 **Acceptance (`win`):**
 
 - `ioquake3-eacp.exe +map q3dm1` boots, loads the map, plays sound, takes keyboard,
@@ -847,12 +866,16 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G7 | Fragment-coordinate builtin (dhewm3 gap 27) | **closed** (top-left, pixel centres at .5, all backends) | SSAO, shadowmask (screen-space lookups) | — |
 | G8 | Modifier keys, mouse buttons 4/5, wheel | **partial**: Windows/Linux view callbacks deliver modifier keys, macOS doesn't (dhewm3 gap 9); `MouseButton {Left,Right,Middle,Other}`, so no `MOUSE4/5` (gap 15); wheel is on view callbacks but `GameInput` has no scroll event (gap 31); `backendOwnsKeys/Mouse` are private (gap 30) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Wheel from view callbacks; file the rest |
 | G9 | Text input / IME vs positional keys | **partial**: `KeyEvent::characters` works for `SE_CHAR`; no desktop IME/composition | console typing, `SE_CHAR` | `KeyEvent::characters`, as dhewm3 did |
-| G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13) | gate captures, listen servers, net and sound stall | Don't drive `Com_Frame` solely from `GPUView::update`; `caffeinate`/`SetThreadExecutionState` during captures |
+| G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13) | gate captures, listen servers, net and sound stall | Windows: none needed, as D3D12's `GPUView::update` keeps ticking while minimised (checked in Phase 4). macOS: a fallback timer that drives `QEACP_Frame` while the display link is stopped. `caffeinate`/`SetThreadExecutionState` during captures |
 | G11 | **EDSL uniform arrays** | **open** (README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | `Uniform<InputBuffer>` + `read4` ×4 per matrix |
 | G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **open** (per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | `InputBuffer` indexed by `vertexId`, or a hand-written `VertexLayout`; `UByte4Norm` ×255 for indexes |
 | G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **open** | `lightall` (7 bundles) | Share samplers across textures; fixed sampling per family |
 | G14 | **WebGPU**: no occlusion queries, no GPU mip generation | **open** | flares, sun rays, cubemap mips on the web | CPU mips / skip on web |
 | G15 | **D3D12 override-constant recompile**: each distinct override value set is a run-time FXC compile; precompiled DXBC covers defaults only | **open** | any `overrideConstant` changed at run time | Uniforms instead (§4) |
+| G16 | **No uncapped `GPUView` update mode**: `update` runs at most once per display refresh (found in Phase 4) | **open** | `timedemo` is capped at the display rate (32 Hz on `win-desktop`, through its remote display adapter); the eacp gate and benchmarks need it uncapped | None while each `Com_Frame` is tied to a present: needs an uncapped mode (present without vsync, update as fast as possible) |
+| G17 | **`KeyCode` gaps** (found in Phase 4) | **open**: no Insert, Pause, PrintScreen, ScrollLock, NumLock, F13–F15 or Menu; keypad Enter arrives as Return on Windows | binds on those keys; `K_KP_ENTER` | None |
+| G18 | **No `WM_XBUTTON*` handling on Windows** (found in Phase 4; see G8) | **open** | `MOUSE4`/`MOUSE5` | None |
+| G19 | **`WM_SYSKEYDOWN` goes to `DefWindowProc`** on Windows (found in Phase 4) | **open**, not tested: a lone Alt or F10 may open the window's system menu and take the keys | Alt and F10 binds | Handle `WM_SYSKEYDOWN`/`WM_SYSKEYUP` as key events and swallow them (keeping Alt+F4) |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
@@ -883,6 +906,11 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 11. `GPUView` continuous mode that doesn't pause when occluded (G10)
 12. WebGPU occlusion queries (G14)
 13. README fixes: `Array<T,N>`, and the cube-array contradiction
+14. An uncapped `GPUView` update mode for benchmarks and `timedemo` (G16)
+15. `KeyCode`: Insert, Pause, PrintScreen, ScrollLock, NumLock, F13–F15, Menu, and a
+    distinct keypad Enter on Windows (G17)
+16. Windows `WM_XBUTTONDOWN/UP` → X1/X2 mouse buttons (G18, with item 7)
+17. Windows `WM_SYSKEYDOWN/UP` as key events rather than `DefWindowProc` (G19)
 
 ---
 

@@ -11,7 +11,12 @@ here, in plain C types, and implemented on whichever side owns it.
 Two directions:
   - QEACP_*       implemented in C (code/sys/sys_main.c, code/eacp/in_eacp.c),
                   called by the eacp app.
-  - QEACP_Host_*  implemented in C++ (code/eacp/*.cpp), called by the engine.
+  - QEACP_Host_*  implemented in C++ (the .cpp files in code/eacp/), called
+                  by the engine.
+
+Sound is not in this file: code/eacp/snd_makeasound.cpp implements the
+mixer's SNDDMA_* directly, against its own narrow declarations in
+snd_makeasound.h, and is shared with the SDL client.
 
 The one engine header this file pulls in is client/keycodes.h: a leaf header
 holding nothing but the keyNum_t enum (no includes, no macros beyond its own
@@ -163,43 +168,14 @@ int QEACP_Host_InputSelfTest( void );
 
 /*
 -----------------------------------------------------------------------------
-Sound: the SNDDMA ring (implemented in C++ on MakeASound, called by the C
-mixer through snd_eacp.c) - Phase 4
-
-The mixer paints into the dma_t ring; the device callback pulls from it.
------------------------------------------------------------------------------
-*/
-typedef struct {
-	int		channels;
-	int		samples;		/* mono samples in buffer */
-	int		samplebits;
-	int		isfloat;
-	int		speed;			/* sample rate */
-	uint8_t	*buffer;
-} qeacpDmaFormat_t;
-
-int  QEACP_SND_Init( qeacpDmaFormat_t *format );	/* 1 on success */
-int  QEACP_SND_GetDMAPos( void );
-void QEACP_SND_Shutdown( void );
-void QEACP_SND_BeginPainting( void );
-void QEACP_SND_Submit( void );
-
-/* VoIP capture */
-void QEACP_SND_StartCapture( void );
-int  QEACP_SND_AvailableCaptureSamples( void );
-void QEACP_SND_Capture( int samples, uint8_t *data );
-void QEACP_SND_StopCapture( void );
-void QEACP_SND_MasterGain( float gain );
-
-/*
------------------------------------------------------------------------------
 Renderer backend (implemented in C++ on eacp's GPU module) - Phase 2
 
 The window belongs to the app, so the renderer receives it rather than
 creating it: QEACP_Host_GetWindowInfo for glconfig_t, QEACP_Host_Window for
-refimport_t.IN_Init. The backend interface itself (the seam under
-renderergl2's GL calls) is defined in Phase 2; until then the eacp client links
-the null renderer, code/eacp/tr_null.c.
+refimport_t.IN_Init. The backend interface itself is the seam under
+renderergl2's GL calls, code/renderergl2/tr_rhi.h (Phase 2); until it has an
+eacp implementation the eacp client links the null renderer,
+code/eacp/tr_null.c.
 -----------------------------------------------------------------------------
 */
 

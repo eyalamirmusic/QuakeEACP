@@ -15,8 +15,9 @@
 #     never loaded as a DLL - because eacp is static C++ libraries with
 #     process-wide singletons (GPU::Device::shared()) that a renderer DLL would
 #     carry a second copy of. USE_RENDERER_DLOPEN is the SDL client's only.
-#   - sound: snddma_silent.c (a silent DMA ring the software mixer runs
-#     against) until the MakeASound backend is merged; no OpenAL
+#   - sound: the software mixer on MakeASound (code/eacp/snd_makeasound.cpp,
+#     the static library cmake/sound_makeasound.cmake shares with the SDL
+#     client); no OpenAL
 #   - game modules: native DLLs through LoadLibrary/dlopen (sys_loadlib.h), and
 #     QVMs, as before
 #
@@ -34,7 +35,8 @@ include(shared_sources)
 set(EACP_CLIENT_BINARY ${CLIENT_NAME}-eacp)
 
 # client.cmake's list less sdl/sdl_input.c and sdl/sdl_snd.c, and less OpenAL
-# (qal.c; USE_OPENAL is off). Spelt out rather than taken from client.cmake, which
+# (qal.c; USE_OPENAL is never defined here, whatever the SDL client is built
+# with). Spelt out rather than taken from client.cmake, which
 # returns before defining it when only the eacp client is built.
 set(EACP_ENGINE_CLIENT_SOURCES
     ${SOURCE_DIR}/client/cl_cgame.c
@@ -77,8 +79,11 @@ list(FILTER EACP_SYSTEM_SOURCES EXCLUDE REGEX "\\.rc$")
 set(EACP_ENGINE_HOST_SOURCES
     ${SOURCE_DIR}/eacp/in_eacp.c
     ${SOURCE_DIR}/eacp/tr_null.c
-    ${SOURCE_DIR}/eacp/snddma_silent.c
 )
+
+# The mixer's device layer: SNDDMA_* on MakeASound, in C++ but outside the
+# engine object library and the app, in a static library of its own
+qeacp_snd_makeasound_library(EACP_SOUND_LIBRARY)
 
 # The eacp app, in C++
 set(EACP_APP_SOURCES
@@ -165,6 +170,7 @@ target_include_directories(${EACP_CLIENT_BINARY} PRIVATE ${SOURCE_DIR}/eacp)
 target_link_libraries(${EACP_CLIENT_BINARY} PRIVATE
     ${COMMON_LIBRARIES}
     ${EACP_CLIENT_LIBRARIES}
+    ${EACP_SOUND_LIBRARY}
     eacp-gpu
     MakeASound)
 # ioq3's manifest is left out with the .rc above, so the linker makes one

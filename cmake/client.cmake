@@ -38,36 +38,10 @@ set(CLIENT_SOURCES
     ${CLIENT_PLATFORM_SOURCES}
 )
 
-# The mixer's device layer (QEACP_SOUND, see cmake/sound_makeasound.cmake).
-#
-# MakeASound's is a static library of its own rather than a source of the
-# client, so MakeASound's (and eacp-core's) usage requirements - compile
-# options such as /Zc:preprocessor, which MASM cannot parse - reach only that
-# C++ file and not the client's C and assembly; the client gets MakeASound at
-# link time only.
+# The mixer's device layer (QEACP_SOUND, see cmake/sound_makeasound.cmake):
+# MakeASound's is a static library of its own, linked below.
 if(QEACP_SDL_SOUND_MAKEASOUND)
-    set(CLIENT_SOUND_LIBRARY ${CLIENT_NAME}_snd_makeasound)
-
-    add_library(${CLIENT_SOUND_LIBRARY} STATIC
-        ${SOURCE_DIR}/eacp/snd_makeasound.cpp
-        ${SOURCE_DIR}/eacp/snd_makeasound.h)
-    target_link_libraries(${CLIENT_SOUND_LIBRARY} PRIVATE MakeASound)
-
-    if(USE_VOIP)
-        target_compile_definitions(${CLIENT_SOUND_LIBRARY} PRIVATE USE_VOIP)
-    endif()
-    if(USE_MUMBLE)
-        target_compile_definitions(${CLIENT_SOUND_LIBRARY} PRIVATE USE_MUMBLE)
-    endif()
-
-    # ioq3's warning flags are for its C (compilers/msvc.cmake); hold the one
-    # C++ file to the same bar.
-    if(MSVC)
-        target_compile_options(${CLIENT_SOUND_LIBRARY} PRIVATE /W4)
-        target_compile_definitions(${CLIENT_SOUND_LIBRARY} PRIVATE NOMINMAX)
-    else()
-        target_compile_options(${CLIENT_SOUND_LIBRARY} PRIVATE -Wextra)
-    endif()
+    qeacp_snd_makeasound_library(CLIENT_SOUND_LIBRARY)
 else()
     list(APPEND CLIENT_SOURCES ${SOURCE_DIR}/sdl/sdl_snd.c)
 endif()
