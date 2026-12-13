@@ -58,6 +58,8 @@ enum {
 	QEACP_PROGRAM_LIGHTALL,		/* lit tr.lightallShader[]: lightmap, vector, vertex */
 	QEACP_PROGRAM_FOGPASS,		/* tr.fogShader[] */
 	QEACP_PROGRAM_DLIGHT,		/* tr.dlightShader[] */
+	QEACP_PROGRAM_TONEMAP,		/* tr.tonemapShader (5d) */
+	QEACP_PROGRAM_CALCLEVELS,	/* tr.calclevels4xShader[] (5d) */
 	QEACP_PROGRAM_COUNT
 };
 
@@ -92,6 +94,11 @@ from draw to draw are uniforms instead.
 /* fogpass and dlight */
 #define QEACP_FOG_DEFORM			0x0001
 #define QEACP_DLIGHT_DEFORM			0x0001
+
+/* tonemap and calclevels4x (5d) */
+#define QEACP_TONEMAP_PBR			0x0001	/* USE_PBR */
+#define QEACP_CALCLEVELS_PBR		0x0001	/* USE_PBR */
+#define QEACP_CALCLEVELS_FIRSTPASS	0x0002	/* FIRST_PASS: calclevels4xShader[0] */
 
 /* u_DeformGen's values (tr_local.h's deformGen_t, checked in the C half) */
 #define QEACP_DGEN_NONE				0
@@ -202,6 +209,13 @@ typedef struct {
 	const uint32_t		*indices;
 	int					numIndices;	/* both kinds */
 	int					reuseStream;
+
+	/* 5d: the post-processing programs (and texturecolor's FBO_Blit) */
+	float			texFlip[4];		/* the diffuse texture's t is t * x + y: (-1, 1) for a render
+									   target, whose row 0 is GL's top row, (1, 0) otherwise */
+	float			invTexRes[4];	/* u_InvTexRes */
+	float			autoExposureMinMax[4];	/* u_AutoExposureMinMax */
+	float			toneMinAvgMaxLinear[4];	/* u_ToneMinAvgMaxLinear */
 } qeacpDraw_t;
 
 /* GLS_* bits, as the C++ half reads stateBits. tr_rhi_eacp.c checks each
@@ -282,10 +296,61 @@ unsigned int	QEacpR_StreamSerial( void );
    recorded so far. Presenting is the view's, at the end of its render. */
 void	QEacpR_Submit( void );
 
-/* glReadPixels of the frame target: rgba receives width x height RGBA8
-   pixels, bottom row first (GL's order), tightly packed. Returns 0 if there
-   is nothing to read (no frame, no target). Blocks on the GPU. */
+/* glReadPixels of the bound target (the frame target unless an FBO is bound):
+   rgba receives width x height RGBA8 pixels, bottom row first (GL's order),
+   tightly packed; a float target is clamped to [0, 1] and rounded, as GL
+   converts it. Returns 0 if there is nothing to read (no frame, no target).
+   Blocks on the GPU. */
 int		QEacpR_ReadPixels( int x, int y, int width, int height, void *rgba );
+
+/*
+-----------------------------------------------------------------------------
+Render targets (5d). The engine's FBOs, on eacp render-target textures.
+
+A texture id is either the frame target (0, the "window": BGRA8 with depth,
+QEacpR_SetTargetSize) or a texture slot defined with QEacpR_TextureDefineTarget.
+Every target texture carries its own depth plane; a pass into one takes the
+depth plane of `depth` (another target of the same size, single-sampled) when
+it names one, which is how two GL FBOs sharing a depth image share it here.
+A target is cleared to black (colour and depth) the first time a pass opens
+on it, as its contents are otherwise undefined.
+
+Rectangles and boxes are GL's (origin bottom-left) as everywhere in this
+file. Pixels move in the texture's format: 4 bytes for RGBA8, 8 (half floats)
+for RGBA16F, 4 (a float) for R32F.
+-----------------------------------------------------------------------------
+*/
+enum {
+	QEACP_FORMAT_RGBA8,
+	QEACP_FORMAT_RGBA16F,
+	QEACP_FORMAT_R32F
+};
+
+/* QEacpR_TextureDefine in a format of the list above. */
+void	QEacpR_TextureDefineFormat( unsigned int id, int width, int height, int levels, int format );
+
+/* (Re)creates texture `id` as a render target with a depth plane, of
+   `samples` samples (1 for none: a multisampled target resolves into itself
+   at the end of every pass, so sampling it reads the resolved picture). */
+void	QEacpR_TextureDefineTarget( unsigned int id, int width, int height, int format, int samples );
+
+/* Where draws, clears and ReadPixels go from now on (glBindFramebuffer):
+   0 the frame target, otherwise a target texture, with the depth plane of
+   `depth` (0 or `color` for its own). */
+void	QEacpR_BindTarget( unsigned int color, unsigned int depth );
+
+/* glBlitFramebuffer of colour: box src (x0, y0, x1, y1) of texture `src` (0
+   the frame target) onto box dst of target `dstColor` (with dstDepth's plane,
+   as QEacpR_BindTarget), filtered linear or nearest, clipped by the scissor.
+   Leaves `dstColor` bound. */
+void	QEacpR_BlitTarget( unsigned int src, const int srcBox[4], unsigned int dstColor, unsigned int dstDepth,
+			const int dstBox[4], int linear );
+
+/* glGenerateMipmap: every level below 0 from level 0, on the GPU. */
+void	QEacpR_GenerateMipmaps( unsigned int id );
+
+/* The largest sample count a target can have (GL_MAX_SAMPLES), 0 for none. */
+int		QEacpR_MaxSamples( void );
 
 /* Counters for r_speeds-like diagnostics: draws, pipelines and program
    variants built, static geometry bytes on the GPU. */

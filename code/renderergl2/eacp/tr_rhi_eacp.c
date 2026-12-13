@@ -45,8 +45,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 **     script shader's colormap stages: the console, menu backgrounds) is
 **     drawn as generic, which is what it computes. Draws with any other
 **     program are counted and skipped.
-**   - no FBOs, no HDR, no post-processing, no occlusion queries: the
-**     capabilities say so, and the renderer takes its non-FBO paths.
+**   - no occlusion queries: the capabilities say so, and the renderer takes
+**     the paths that need none.
+**
+** 5d added FBOs (the RENDER TARGETS section): render-target textures, float
+** and multisampled ones, so the HDR pipeline runs - the depth prepass, the
+** render FBO, auto-exposure and the tonemap (tr.tonemapShader and
+** tr.calclevels4xShader drawn as their EDSL programs) - and mips are made
+** on the GPU.
 */
 #include <stdlib.h>
 
@@ -103,7 +109,24 @@ typedef struct {
 	qboolean	cube;
 	qboolean	linear;
 	qboolean	repeat;
+
+	// 5d: render targets and their formats
+	int			format;			// QEACP_FORMAT_*
+	qboolean	depthImage;		// a GL_DEPTH_COMPONENT* image: no eacp texture of its own, the
+								// depth plane of depthOwner (the first FBO it was attached to)
+	GLuint		depthOwner;
+	qboolean	renderTarget;	// defined as a target (an FBO's colour attachment or renderbuffer)
+	int			samples;
+	byte		*shadow;		// a small texture's level 0 as last uploaded, for when it
+	int			shadowBytes;	// becomes a target and is made again (the 1x1 levels images)
 } eacpTexture_t;
+
+// An FBO (5d): what tr_fbo.c attached to it, by FBO_t::frameBuffer
+typedef struct {
+	GLuint		color;			// texture slot of colour attachment 0 (an image or a renderbuffer)
+	GLuint		depthImage;		// the depth image attached, 0 for none
+	qboolean	depthBuffer;	// a depth renderbuffer: the colour target's own plane
+} eacpFbo_t;
 
 typedef struct {
 	byte		*data;
@@ -158,6 +181,8 @@ static struct {
 
 	GLuint			boundTextures[QEACP_MAX_TMUS];
 
+	eacpFbo_t		fbos[MAX_FBOS + 1];
+
 	float			clearColor[4];
 	int				cull;				// QEACP_CULL_*
 	qboolean		polygonOffset;
@@ -170,6 +195,8 @@ static struct {
 	int				maxIndices;
 	byte			*pixels;
 	int				maxPixels;
+	byte			*formatPixels;	// the RGBA8 scratch in a float format (5d)
+	int				maxFormatPixels;
 
 	int				skippedDraws;
 	int				staticDraws;
@@ -201,10 +228,19 @@ void RHI_InitCapabilities( void )
 
 	// What the backend does not do (yet), said the way tr_extensions.c says
 	// a driver lacks it, so the renderer takes the paths that need none of it:
-	// no FBOs means no HDR, post-processing, sun shadows, cubemaps or SSAO,
-	// and mips built on the CPU; no GPU vertex animation or skinning means
-	// the CPU paths for md3 frames and IQM.
+	// no GPU vertex animation or skinning means the CPU paths for md3 frames
+	// and IQM; no depth clamp, occlusion queries or depth readback.
 	Com_Memset( &glRefConfig, 0, sizeof( glRefConfig ) );
+
+	// FBOs (5d): render targets, float ones, multisampled ones and blits
+	// between them, so HDR, the tonemap and auto-exposure, MSAA and the depth
+	// prepass run, and mips are built on the GPU (glGenerateMipmap)
+	glRefConfig.framebufferObject = qtrue;
+	glRefConfig.framebufferBlit = qtrue;
+	glRefConfig.framebufferMultisample = QEacpR_MaxSamples() > 1;
+	glRefConfig.textureFloat = qtrue;
+	glRefConfig.maxRenderbufferSize = QEacpR_MaxTextureSize();
+	glRefConfig.maxColorAttachments = 1;
 
 	glRefConfig.glslMajorVersion = 1;
 	glRefConfig.glslMinorVersion = 30;
@@ -215,10 +251,21 @@ void RHI_InitCapabilities( void )
 	glRefConfig.vaoCacheGlIndexSize = sizeof( unsigned int );
 	glRefConfig.memInfo = MI_NONE;
 
-	// r_hdr and friends would otherwise ask for float lightmaps on load
-	ri.Cvar_Set( "r_hdr", "0" );
-	ri.Cvar_Set( "r_postProcess", "0" );
-	ri.Cvar_Set( "r_ext_framebuffer_multisample", "0" );
+	// What needs more than the FBOs stays off until its step: sun shadows
+	// (shadowfill, shadowmask, depth clamp: 5e), SSAO, cubemaps, sun rays
+	// (an occlusion query) and projected shadows (5f). These are latched or
+	// read per frame; forced here, before the images and programs they
+	// would ask for are made. r_sunlightMode stays: it also decides how
+	// shader stages collapse (tr_shader.c), which GL does with it on; a map
+	// with a q3gl2_sun still casts no sun shadows (they are drawn by
+	// programs this backend skips, and lightall ignores the shadow map).
+	ri.Cvar_Set( "r_forceSun", "0" );
+	ri.Cvar_Set( "r_ssao", "0" );
+	ri.Cvar_Set( "r_cubeMapping", "0" );
+	ri.Cvar_Set( "r_drawSunRays", "0" );
+
+	if ( r_shadows->integer == 4 )
+		ri.Cvar_Set( "r_shadows", "1" );
 
 	eacp.logDraws = ri.Cvar_Get( "r_eacpLogDraws", "0", CVAR_TEMP );
 	ri.Cvar_SetDescription( eacp.logDraws, "Log every draw of the next N frames to the console (eacp backend)" );
@@ -458,6 +505,7 @@ void RHI_DeleteTexture( GLuint *texture )
 	if ( t )
 	{
 		QEacpR_TextureDelete( *texture );
+		free( t->shadow );
 		Com_Memset( t, 0, sizeof( *t ) );
 	}
 
@@ -468,14 +516,89 @@ void RHI_DeleteTexture( GLuint *texture )
 	*texture = 0;
 }
 
-// the eacp texture exists at the size and level count allocated so far
+// the eacp texture exists at the size and level count allocated so far, as a
+// render target once it is one; a depth image has none of its own
 static void EacpTextureEnsure( GLuint texture, eacpTexture_t *t )
 {
-	if ( !t->defined && t->width > 0 && t->height > 0 )
+	if ( t->defined || t->depthImage || t->width <= 0 || t->height <= 0 )
+		return;
+
+	if ( t->renderTarget )
 	{
-		QEacpR_TextureDefine( texture, t->width, t->height, t->levels );
-		t->defined = qtrue;
+		QEacpR_TextureDefineTarget( texture, t->width, t->height, t->format, t->samples );
+
+		// what was uploaded before it became one (FBO_Init attaches the 1x1
+		// levels images after R_CreateImage filled them)
+		if ( t->shadow )
+			QEacpR_TextureUpload( texture, 0, 0, 0, t->width, t->height, t->shadow );
 	}
+	else
+	{
+		QEacpR_TextureDefineFormat( texture, t->width, t->height, t->levels, t->format );
+	}
+
+	t->defined = qtrue;
+}
+
+/*
+** EacpFormat
+**
+** The eacp format a GL internal format is kept in (G23): the float ones the
+** FBOs ask for keep their precision, everything else is RGBA8.
+*/
+static int EacpFormat( GLint internalFormat )
+{
+	switch ( internalFormat )
+	{
+		case GL_RGBA16F_ARB:
+		case GL_RGB16F_ARB:
+			return QEACP_FORMAT_RGBA16F;
+		case GL_R32F:
+			return QEACP_FORMAT_R32F;
+		default:
+			return QEACP_FORMAT_RGBA8;
+	}
+}
+
+static qboolean EacpIsDepthFormat( GLint internalFormat )
+{
+	switch ( internalFormat )
+	{
+		case GL_DEPTH_COMPONENT:
+		case GL_DEPTH_COMPONENT16_ARB:
+		case GL_DEPTH_COMPONENT24_ARB:
+		case GL_DEPTH_COMPONENT32_ARB:
+		case GL_DEPTH_STENCIL:
+		case GL_DEPTH24_STENCIL8:
+			return qtrue;
+		default:
+			return qfalse;
+	}
+}
+
+/*
+** EacpTargetEnsure
+**
+** Texture `texture` as a render target of `samples` samples: made one (again)
+** the first time an FBO draws into it. Returns the id, 0 if it cannot be one.
+*/
+static GLuint EacpTargetEnsure( GLuint texture, int samples )
+{
+	eacpTexture_t *t = EacpTexture( texture );
+
+	if ( !t || t->depthImage || t->cube || t->width <= 0 || t->height <= 0 )
+		return 0;
+
+	if ( !t->renderTarget )
+	{
+		t->renderTarget = qtrue;
+		t->samples = samples > 1 ? samples : 1;
+		t->levels = 1;
+		t->defined = qfalse;
+	}
+
+	EacpTextureEnsure( texture, t );
+	return texture;
 }
 
 static byte *EacpScratchPixels( int bytes )
@@ -602,6 +725,99 @@ static const byte *EacpConvertPixels( GLint internalFormat, GLenum dataFormat, G
 	return dst;
 }
 
+/*
+** EacpFloatToHalf
+**
+** IEEE 754 binary16, rounded to nearest even, as a driver stores a float
+** into a half-float texture.
+*/
+static unsigned short EacpFloatToHalf( float value )
+{
+	union { float f; uint32_t u; } in;
+	uint32_t sign, mantissa, half;
+	int exponent;
+
+	in.f = value;
+	sign = ( in.u >> 16 ) & 0x8000;
+	exponent = (int)( ( in.u >> 23 ) & 0xff ) - 127 + 15;
+	mantissa = in.u & 0x7fffff;
+
+	if ( ( ( in.u >> 23 ) & 0xff ) == 0xff )
+		return (unsigned short)( sign | 0x7c00 | ( mantissa ? 0x200 : 0 ) );
+
+	if ( exponent >= 31 )
+		return (unsigned short)( sign | 0x7c00 );
+
+	if ( exponent <= 0 )
+	{
+		// a subnormal half (or zero): value / 2^-24
+		int shift = 14 - exponent;
+
+		if ( shift > 24 )
+			return (unsigned short)sign;
+
+		mantissa |= 0x800000;
+		return (unsigned short)( sign | ( ( mantissa + ( 1u << ( shift - 1 ) ) ) >> shift ) );
+	}
+
+	half = mantissa >> 13;
+
+	if ( ( mantissa & 0x1fff ) > 0x1000 || ( ( mantissa & 0x1fff ) == 0x1000 && ( half & 1 ) ) )
+	{
+		if ( ++half == 0x400 )
+		{
+			half = 0;
+			if ( ++exponent >= 31 )
+				return (unsigned short)( sign | 0x7c00 );
+		}
+	}
+
+	return (unsigned short)( sign | ( (uint32_t)exponent << 10 ) | half );
+}
+
+/*
+** EacpToFormat
+**
+** count RGBA8 texels in the texture's eacp format: unchanged for RGBA8, as
+** halves for RGBA16F (each byte / 255), red as a float for R32F.
+*/
+static const byte *EacpToFormat( int format, const byte *rgba, int count )
+{
+	int i, k, bytes;
+
+	if ( format == QEACP_FORMAT_RGBA8 )
+		return rgba;
+
+	bytes = count * ( format == QEACP_FORMAT_RGBA16F ? 8 : 4 );
+
+	if ( bytes > eacp.maxFormatPixels )
+	{
+		free( eacp.formatPixels );
+		eacp.maxFormatPixels = bytes + bytes / 2;
+		eacp.formatPixels = malloc( eacp.maxFormatPixels );
+
+		if ( !eacp.formatPixels )
+			ri.Error( ERR_FATAL, "eacp: out of memory for a %d byte upload", bytes );
+	}
+
+	for ( i = 0; i < count; i++ )
+	{
+		if ( format == QEACP_FORMAT_RGBA16F )
+		{
+			unsigned short *out = (unsigned short *)eacp.formatPixels + i * 4;
+
+			for ( k = 0; k < 4; k++ )
+				out[k] = EacpFloatToHalf( rgba[i * 4 + k] / 255.0f );
+		}
+		else
+		{
+			( (float *)eacp.formatPixels )[i] = rgba[i * 4] / 255.0f;
+		}
+	}
+
+	return eacp.formatPixels;
+}
+
 static qboolean EacpTextureTarget( eacpTexture_t *t, GLenum target )
 {
 	if ( target == GL_TEXTURE_2D )
@@ -638,10 +854,15 @@ void RHI_TextureImage2D( GLuint texture, GLenum target, int level, GLint interna
 		if ( t->levels != 1 && t->defined )
 			t->defined = qfalse;
 
+		if ( t->defined && t->format != EacpFormat( internalFormat ) )
+			t->defined = qfalse;
+
 		t->width = width;
 		t->height = height;
 		t->levels = 1;
 		t->internalFormat = internalFormat;
+		t->format = EacpFormat( internalFormat );
+		t->depthImage = EacpIsDepthFormat( internalFormat );
 	}
 	else if ( level + 1 > t->levels )
 	{
@@ -668,7 +889,25 @@ void RHI_TextureSubImage2D( GLuint texture, GLenum target, int level, int x, int
 		return;
 
 	rgba = EacpConvertPixels( t->internalFormat, dataFormat, dataType, width, height, data );
+	rgba = EacpToFormat( t->format, rgba, width * height );
 	QEacpR_TextureUpload( texture, level, x, y, width, height, rgba );
+
+	// a small texture's whole level 0 is kept, for when an FBO makes it a
+	// target and so a texture of its own again (EacpTextureEnsure)
+	if ( level == 0 && x == 0 && y == 0 && width == t->width && height == t->height && width * height <= 16 )
+	{
+		const int bytes = width * height * ( t->format == QEACP_FORMAT_RGBA16F ? 8 : 4 );
+
+		if ( t->shadowBytes != bytes )
+		{
+			free( t->shadow );
+			t->shadow = malloc( bytes );
+			t->shadowBytes = t->shadow ? bytes : 0;
+		}
+
+		if ( t->shadow )
+			Com_Memcpy( t->shadow, rgba, bytes );
+	}
 }
 
 void RHI_CompressedTextureSubImage2D( GLuint texture, GLenum target, int level, int x, int y,
@@ -685,13 +924,24 @@ void RHI_CompressedTextureSubImage2D( GLuint texture, GLenum target, int level, 
 
 void RHI_GenerateMipmaps( GLuint texture, GLenum target )
 {
-	// only with FBOs, which this backend reports none of
+	eacpTexture_t *t = EacpTexture( texture );
+
+	// with FBOs (5d) the engine uploads level 0 and asks for the rest; a cube
+	// map's (r_cubeMapping, 5f) is not a texture here yet
+	if ( !t || target != GL_TEXTURE_2D || t->cube || !t->defined || t->levels < 2 )
+		return;
+
+	QEacpR_GenerateMipmaps( texture );
 }
 
 void RHI_CopyFramebufferToTexture( GLuint texture, GLenum target, int level,
 	int dstX, int dstY, int srcX, int srcY, int width, int height )
 {
-	// the FBO depth copy and the projected shadows: 5b
+	// Two callers: the depth prepass copying the window's depth into
+	// tr.renderDepthImage when there is no render FBO (r_hdr 0 without MSAA),
+	// read only by SSAO and the sun's shadow mask (5e/5f), and the projected
+	// shadows without FBOs, which this backend never is. Depth is not a
+	// texture here (a depth image is a target's plane).
 }
 
 void RHI_SetTextureFilter( GLuint texture, GLenum target, int minFilter, int magFilter )
@@ -1522,6 +1772,28 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 		return qtrue;
 	}
 
+	// the HDR chain (5d): RB_ToneMap's two programs, with the levels image
+	// on TB_LEVELSMAP
+	if ( sp == &tr.tonemapShader )
+	{
+		draw->program = QEACP_PROGRAM_TONEMAP;
+		draw->variant = r_pbr->integer ? QEACP_TONEMAP_PBR : 0;
+		EacpCopy4( draw->color, EacpUniform( sp, UNIFORM_COLOR ), 4, 0.0f );
+		EacpCopy4( draw->autoExposureMinMax, EacpUniform( sp, UNIFORM_AUTOEXPOSUREMINMAX ), 2, 0.0f );
+		EacpCopy4( draw->toneMinAvgMaxLinear, EacpUniform( sp, UNIFORM_TONEMINAVGMAXLINEAR ), 3, 0.0f );
+		draw->textures[QEACP_TEXTURE_LIGHTMAP] = eacp.boundTextures[TB_LEVELSMAP];
+		return qtrue;
+	}
+
+	if ( sp >= tr.calclevels4xShader && sp < tr.calclevels4xShader + 2 )
+	{
+		draw->program = QEACP_PROGRAM_CALCLEVELS;
+		draw->variant = ( r_pbr->integer ? QEACP_CALCLEVELS_PBR : 0 )
+			| ( sp == &tr.calclevels4xShader[0] ? QEACP_CALCLEVELS_FIRSTPASS : 0 );
+		EacpCopy4( draw->invTexRes, EacpUniform( sp, UNIFORM_INVTEXRES ), 2, 0.0f );
+		return qtrue;
+	}
+
 	return qfalse;
 }
 
@@ -1640,6 +1912,11 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 		draw.sampling = ( t->linear ? QEACP_SAMPLING_LINEAR : 0 ) | ( t->repeat ? QEACP_SAMPLING_REPEAT : 0 );
 	else
 		draw.textures[QEACP_TEXTURE_DIFFUSE] = 0;
+
+	// a render target's row 0 is GL's top row: FBO_Blit's GL texture
+	// coordinates are flipped for it (plan.md section 4)
+	draw.texFlip[0] = ( t && t->defined && t->renderTarget ) ? -1.0f : 1.0f;
+	draw.texFlip[1] = ( t && t->defined && t->renderTarget ) ? 1.0f : 0.0f;
 
 	for ( k = QEACP_TEXTURE_LIGHTMAP; k < QEACP_TEXTURE_COUNT; k++ )
 	{
@@ -1764,20 +2041,212 @@ void RHI_ProgramUniformMatrix4fv( shaderProgram_t *program, int location, int co
 
 RENDER TARGETS
 
-glRefConfig.framebufferObject is off, so FBO_Init creates none and nothing
-below is reached; they answer as GL would for a framebuffer that is there.
+FBOs (5d). An FBO is a record of what was attached to it (eacpFbo_t, by
+FBO_t::frameBuffer, which is the FBO's index + 1): its colour attachment 0 -
+an image, or a renderbuffer, which is a texture slot of its own here - and
+its depth, an image or a renderbuffer.
+
+A colour image becomes an eacp render target the first time an FBO draws into
+it (EacpTargetEnsure), and every target has a depth plane of its own. A depth
+image is not a texture: it is the depth plane of the first target it was
+attached beside (eacpTexture_t::depthOwner), and an FBO that attaches it
+with another colour image draws with that target's plane
+(RenderPassDescriptor::depthTarget), so FBOs sharing a depth image share it
+here too (tr.renderFbo and tr.screenScratchFbo share tr.renderDepthImage).
+
+Only colour attachment 0 is drawn into; no FBO of the engine has more.
 
 ====================================================================
 */
 
-void RHI_CreateFramebuffer( FBO_t *fbo ) {}
-void RHI_DeleteFramebuffer( FBO_t *fbo ) {}
-qboolean RHI_CheckFramebuffer( const FBO_t *fbo ) { return qtrue; }
-void RHI_FramebufferCreateBuffer( FBO_t *fbo, int format, int index, int multisample ) {}
-void RHI_FramebufferAttachImage( FBO_t *fbo, image_t *image, GLenum attachment, GLuint cubemapside ) {}
-void RHI_BindFramebuffer( FBO_t *fbo ) {}
-void RHI_BlitFramebuffer( const FBO_t *src, ivec4_t srcBox, const FBO_t *dst, ivec4_t dstBox, int buffers, int filter ) {}
-int RHI_GetMaxSamples( void ) { return 0; }
+static eacpFbo_t *EacpFbo( const FBO_t *fbo )
+{
+	if ( !fbo || fbo->frameBuffer == 0 || fbo->frameBuffer > MAX_FBOS )
+		return NULL;
+
+	return &eacp.fbos[fbo->frameBuffer];
+}
+
+/*
+** EacpFboTarget
+**
+** The texture an FBO draws into, made a target if it is not one yet, and the
+** one whose depth plane it takes. qfalse when it has no colour to draw into
+** (a depth-only FBO: the shadow maps' are 5e/5f's).
+*/
+static qboolean EacpFboTarget( const FBO_t *fbo, GLuint *color, GLuint *depth )
+{
+	eacpFbo_t *f = EacpFbo( fbo );
+	eacpTexture_t *t;
+
+	*color = *depth = 0;
+
+	if ( !f || !f->color )
+		return qfalse;
+
+	t = EacpTexture( f->color );
+	*color = EacpTargetEnsure( f->color, t ? t->samples : 1 );
+
+	if ( !*color )
+		return qfalse;
+
+	*depth = *color;
+
+	if ( f->depthImage && !f->depthBuffer )
+	{
+		eacpTexture_t *d = EacpTexture( f->depthImage );
+
+		if ( d && d->depthOwner && d->depthOwner != *color && EacpTargetEnsure( d->depthOwner, 1 ) )
+			*depth = d->depthOwner;
+	}
+
+	return qtrue;
+}
+
+void RHI_CreateFramebuffer( FBO_t *fbo )
+{
+	fbo->frameBuffer = fbo->index + 1;
+
+	if ( fbo->frameBuffer <= MAX_FBOS )
+		Com_Memset( &eacp.fbos[fbo->frameBuffer], 0, sizeof( eacp.fbos[0] ) );
+}
+
+void RHI_DeleteFramebuffer( FBO_t *fbo )
+{
+	eacpFbo_t *f = EacpFbo( fbo );
+	int i;
+
+	// the renderbuffers are texture slots of the FBO's own
+	for ( i = 0; i < 16; i++ )
+	{
+		if ( fbo->colorBuffers[i] )
+		{
+			GLuint texture = fbo->colorBuffers[i];
+			RHI_DeleteTexture( &texture );
+			fbo->colorBuffers[i] = 0;
+		}
+	}
+
+	if ( f )
+		Com_Memset( f, 0, sizeof( *f ) );
+
+	fbo->frameBuffer = 0;
+}
+
+qboolean RHI_CheckFramebuffer( const FBO_t *fbo )
+{
+	return EacpFbo( fbo ) != NULL;
+}
+
+void RHI_FramebufferCreateBuffer( FBO_t *fbo, int format, int index, int multisample )
+{
+	eacpFbo_t *f = EacpFbo( fbo );
+	eacpTexture_t *t;
+
+	if ( !f )
+		return;
+
+	if ( EacpIsDepthFormat( format ) || format == GL_STENCIL_INDEX8 )
+	{
+		// a depth (or packed depth-stencil) renderbuffer is the colour
+		// target's own plane; stencil alone is r_measureOverdraw's
+		f->depthBuffer = qtrue;
+		return;
+	}
+
+	if ( index < 0 || index >= 16 )
+		return;
+
+	// a colour renderbuffer: a texture slot that is a target from the start,
+	// multisampled when asked (the MSAA tr.renderFbo)
+	if ( !fbo->colorBuffers[index] )
+		RHI_CreateTexture( &fbo->colorBuffers[index] );
+
+	t = EacpTexture( fbo->colorBuffers[index] );
+
+	if ( !t )
+		return;
+
+	if ( t->defined && ( t->width != fbo->width || t->height != fbo->height || t->format != EacpFormat( format )
+		|| t->samples != ( multisample > 1 ? multisample : 1 ) ) )
+		t->defined = qfalse;
+
+	t->width = fbo->width;
+	t->height = fbo->height;
+	t->levels = 1;
+	t->internalFormat = format;
+	t->format = EacpFormat( format );
+	t->renderTarget = qtrue;
+	t->samples = multisample > 1 ? multisample : 1;
+	t->linear = qfalse;
+	t->repeat = qfalse;
+
+	fbo->colorFormat = format;
+
+	if ( index == 0 )
+		f->color = fbo->colorBuffers[index];
+}
+
+void RHI_FramebufferAttachImage( FBO_t *fbo, image_t *image, GLenum attachment, GLuint cubemapside )
+{
+	eacpFbo_t *f = EacpFbo( fbo );
+	int index = attachment - GL_COLOR_ATTACHMENT0;
+
+	if ( index >= 0 && index <= 15 )
+		fbo->colorImage[index] = image;
+
+	if ( !f || !image )
+		return;
+
+	if ( attachment == GL_DEPTH_ATTACHMENT )
+	{
+		eacpTexture_t *d = EacpTexture( image->texnum );
+
+		f->depthImage = image->texnum;
+
+		// the first target it is attached beside owns its plane
+		if ( d && !d->depthOwner && f->color )
+			d->depthOwner = f->color;
+
+		return;
+	}
+
+	// a cube face (r_cubeMapping's tr.renderCubeFbo, 5f) is not a target yet
+	if ( index == 0 && !( image->flags & IMGFLAG_CUBEMAP ) )
+		f->color = image->texnum;
+}
+
+void RHI_BindFramebuffer( FBO_t *fbo )
+{
+	GLuint color, depth;
+
+	if ( fbo && EacpFboTarget( fbo, &color, &depth ) )
+		QEacpR_BindTarget( color, depth );
+	else
+		QEacpR_BindTarget( 0, 0 );
+}
+
+void RHI_BlitFramebuffer( const FBO_t *src, ivec4_t srcBox, const FBO_t *dst, ivec4_t dstBox, int buffers, int filter )
+{
+	GLuint srcColor = 0, srcDepth, dstColor = 0, dstDepth = 0;
+
+	// colour only: the depth blits are the MSAA depth resolve (for SSAO, the
+	// sun's shadow mask and the flares' readback, none of which runs here)
+	if ( ( buffers & GL_COLOR_BUFFER_BIT )
+		&& ( !src || EacpFboTarget( src, &srcColor, &srcDepth ) )
+		&& ( !dst || EacpFboTarget( dst, &dstColor, &dstDepth ) ) )
+	{
+		QEacpR_BlitTarget( srcColor, srcBox, dstColor, dstDepth, dstBox, filter == GL_LINEAR );
+	}
+
+	// glBlitFramebuffer leaves the window bound (FBO_FastBlit says so)
+	QEacpR_BindTarget( 0, 0 );
+}
+
+int RHI_GetMaxSamples( void )
+{
+	return QEacpR_MaxSamples();
+}
 
 /*
 ====================================================================
