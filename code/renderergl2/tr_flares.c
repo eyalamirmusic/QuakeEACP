@@ -77,6 +77,8 @@ typedef struct flare_s {
 
 	vec3_t		origin;
 	vec3_t		color;
+
+	int			depthTest;			// RHI_TestDepths' answer for this view, -1 when there is none
 } flare_t;
 
 #define		MAX_FLARES		256
@@ -272,36 +274,15 @@ FLARE BACK END
 RB_TestFlare
 ==================
 */
-void RB_TestFlare( flare_t *f ) {
-	float			depth;
-	qboolean		visible;
-	float			fade;
-	float			flareDepth;
+/*
+==================
+RB_FlareDepth
 
-	FBO_t           *oldFbo;
-
-	backEnd.pc.c_flareTests++;
-
-	// doing a readpixels is as good as doing a glFinish(), so
-	// don't bother with another sync
-	glState.finishCalled = qfalse;
-
-	// if we're doing multisample rendering, read from the correct FBO
-	oldFbo = glState.currentFBO;
-	if (tr.msaaResolveFbo)
-	{
-		FBO_Bind(tr.msaaResolveFbo);
-	}
-
-	// read back the z buffer contents
-	RHI_ReadPixels( f->windowX, f->windowY, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth );
-
-	// if we're doing multisample rendering, switch to the old FBO
-	if (tr.msaaResolveFbo)
-	{
-		FBO_Bind(oldFbo);
-	}
-
+The depth the flare is tested at, in the window's 0..1 range, less a margin;
+qfalse when the flare is behind the eye.
+==================
+*/
+static qboolean RB_FlareDepth( const flare_t *f, float *testDepth ) {
 	// Project flare origin with the CURRENT view (handles oblique near plane)
 	vec4_t eyePos, clipPos;
 	R_TransformModelToClip(f->origin,
@@ -309,14 +290,54 @@ void RB_TestFlare( flare_t *f ) {
 		backEnd.viewParms.projectionMatrix,
 		eyePos, clipPos);
 	if (clipPos[3] <= 0.0f) {
-		visible = qfalse; // behind eye
+		return qfalse; // behind eye
 	} else {
 		// Treat near-equal depths as visible, tiny margin to avoid false occlusion from rounding
 		const float depthBias = 1e-5f; // ~256 / 2^24
 
 		float clipDepth = clipPos[2] / clipPos[3];   // [-1,1]
-		flareDepth = clipDepth * 0.5f + 0.5f;        // 0..1
-		visible = (flareDepth - depthBias) <= depth; // in front (with margin)
+		float flareDepth = clipDepth * 0.5f + 0.5f;  // 0..1
+		*testDepth = flareDepth - depthBias;
+		return qtrue;
+	}
+}
+
+void RB_TestFlare( flare_t *f ) {
+	float			depth;
+	qboolean		visible;
+	float			fade;
+	float			testDepth = 0.0f;
+
+	FBO_t           *oldFbo;
+
+	backEnd.pc.c_flareTests++;
+
+	if ( f->depthTest >= 0 ) {
+		// the backend answered for the whole view at once (RHI_TestDepths)
+		visible = f->depthTest ? qtrue : qfalse;
+	} else {
+		// doing a readpixels is as good as doing a glFinish(), so
+		// don't bother with another sync
+		glState.finishCalled = qfalse;
+
+		// if we're doing multisample rendering, read from the correct FBO
+		oldFbo = glState.currentFBO;
+		if (tr.msaaResolveFbo)
+		{
+			FBO_Bind(tr.msaaResolveFbo);
+		}
+
+		// read back the z buffer contents
+		RHI_ReadPixels( f->windowX, f->windowY, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth );
+
+		// if we're doing multisample rendering, switch to the old FBO
+		if (tr.msaaResolveFbo)
+		{
+			FBO_Bind(oldFbo);
+		}
+
+		// in front (with margin)
+		visible = RB_FlareDepth( f, &testDepth ) && testDepth <= depth;
 	}
 
 	if ( visible ) {
@@ -467,6 +488,55 @@ void RB_RenderFlare( flare_t *f ) {
 
 /*
 ==================
+RB_TestFlareDepths
+
+Asks the backend about every flare RB_RenderFlares is about to test in this
+view, in one go (occlusion queries, where there is no depth readback); each
+flare not asked, or every flare if the backend declines, keeps depthTest -1
+and is read back one at a time.
+==================
+*/
+static void RB_TestFlareDepths( void ) {
+	static int		xy[MAX_FLARES * 2];
+	static float	depths[MAX_FLARES];
+	static qboolean	visible[MAX_FLARES];
+	static flare_t	*tested[MAX_FLARES];
+	flare_t			*f;
+	int				i, count = 0;
+
+	for ( f = r_activeFlares ; f ; f = f->next ) {
+		f->depthTest = -1;
+
+		if ( f->addedFrame < backEnd.viewParms.frameCount - 1
+			|| f->frameSceneNum != backEnd.viewParms.frameSceneNum
+			|| f->inPortal != backEnd.viewParms.isPortal ) {
+			continue;
+		}
+
+		if ( !RB_FlareDepth( f, &depths[count] ) ) {
+			f->depthTest = 0;		// behind the eye: nothing to ask
+			continue;
+		}
+
+		xy[count * 2 + 0] = f->windowX;
+		xy[count * 2 + 1] = f->windowY;
+		tested[count++] = f;
+	}
+
+	if ( !count || !RHI_TestDepths( count, xy, depths, visible ) ) {
+		for ( f = r_activeFlares ; f ; f = f->next ) {
+			f->depthTest = -1;
+		}
+		return;
+	}
+
+	for ( i = 0; i < count; i++ ) {
+		tested[i]->depthTest = visible[i] ? 1 : 0;
+	}
+}
+
+/*
+==================
 RB_RenderFlares
 
 Because flares are simulating an occular effect, they should be drawn after
@@ -511,6 +581,8 @@ void RB_RenderFlares (void) {
 	backEnd.or = backEnd.viewParms.world;
 
 //	RB_AddDlightFlares();
+
+	RB_TestFlareDepths();
 
 	// perform z buffer readback on each flare in this view
 	draw = qfalse;

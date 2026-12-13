@@ -291,6 +291,13 @@ void		RHI_EndOcclusionQuery( void );
 qboolean	RHI_QueryResultAvailable( GLuint query );
 GLuint		RHI_GetQueryResult( GLuint query );
 
+// The flares' visibility test, all of one view's at once: whether the depth
+// buffer at each window point (GL window coordinates, xy[2 * i], xy[2 * i + 1])
+// holds depths[i] or more, i.e. a probe at that depth would pass a LEQUAL test.
+// A backend that answers with occlusion queries does it here and returns
+// qtrue; qfalse means the caller reads the depth back itself (GL).
+qboolean	RHI_TestDepths( int count, const int *xy, const float *depths, qboolean *visible );
+
 /*
 ====================================================================
 

@@ -9,6 +9,9 @@
     gate.ps1 compare A B [--perceptual]             diff two captures
     gate.ps1 menu LABEL [--exe EXE]                 capture the main menu and the console
                                                     (no demo; for --perceptual across backends)
+    gate.ps1 scene LABEL --scene NAME [--assets DIR] [--exe EXE] [--set CVAR VALUE]...
+                                                    run regression\scenes\NAME.cfg on a local
+                                                    server and capture what it marks
 
   Profiles: default (renderergl2), showcase (gl2 with r_forceSun, SSAO,
   cubemaps, generated normal maps, parallax), vanilla (renderergl1).
@@ -94,6 +97,7 @@ usage:
   gate.ps1 capture LABEL [--profile default|showcase|vanilla] [--set CVAR VALUE]...
   gate.ps1 compare A B [--perceptual]
   gate.ps1 menu LABEL [--exe ioquake3.exe|ioquake3-eacp.exe]
+  gate.ps1 scene LABEL --scene NAME [--assets DIR] [--exe EXE] [--set CVAR VALUE]...
 '@
 	exit 2
 }
@@ -350,6 +354,89 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 	}
 }
 
+# A targeted scene (5c): regression\scenes\NAME.cfg run on a local server
+# (devmap, so setviewpos, testmodel and fixedtime work), its world frames
+# captured where the cfg says. @CAPTURE@ in the cfg is the capture directory;
+# --assets copies a directory's files into the game dir of the throwaway home
+# (test models that are not ours to commit).
+function Invoke-Scene([string]$Label, [string]$SceneName, [string]$AssetsDir, [string[]]$Sets) {
+	if ($Label -notmatch '^[A-Za-z0-9._-]+$') { throw "label '$Label' must be [A-Za-z0-9._-]" }
+	$sceneFile = Join-Path $RegressionDir "scenes\$SceneName.cfg"
+	if (-not (Test-Path -LiteralPath $sceneFile)) { throw "no scene $sceneFile" }
+
+	$out = Join-Path $CapRoot "$Box\$Label"
+	if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+	New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+	$eacp = (Split-Path $Exe -Leaf) -like '*eacp*'
+	$h = New-GameHome "scene-$Label"
+	try {
+		if ($AssetsDir) {
+			if (-not (Test-Path -LiteralPath $AssetsDir)) { throw "no assets directory $AssetsDir" }
+			Copy-Item -Path (Join-Path $AssetsDir '*') -Destination (Join-Path $h 'demoq3') -Recurse -Force
+		}
+		foreach ($game in 'baseq3', 'demoq3') {
+			New-Item -ItemType Directory -Force -Path (Join-Path $h $game) | Out-Null
+			Set-Content -LiteralPath (Join-Path $h "$game\q3key") -Value '2222222222222222' -NoNewline -Encoding ascii
+		}
+		$scene = Get-Content -LiteralPath $sceneFile | Where-Object { $_ -notmatch '^\s*//' -and $_.Trim() } |
+			ForEach-Object { $_.Replace('@CAPTURE@', $out.Replace('\', '/')) }
+		$autoexec = @(
+			'set r_mode -1'
+			'set r_customwidth 640'
+			'set r_customheight 480'
+			'set r_fullscreen 0'
+			'set r_noborder 0'
+			'set s_initsound 0'
+			'set in_mouse 0'
+			'set com_introplayed 1'
+			'set cl_renderer opengl2'
+			'set sv_pure 0'
+			'set bot_enable 0'
+			'set r_gateCaptureEvery 1'
+			'set r_drawSunRays 0'
+			'set r_flares 0'
+			'set con_notifytime 0'
+			'set cg_drawFPS 0'
+			'set cg_lagometer 0'
+			"set com_maxfps $(if ($eacp) { 0 } else { 60 })"
+			'set r_swapInterval 0'
+		) + $Sets
+		# the scene runs once the engine is up (a map started from the
+		# autoexec, mid-initialisation, does not start), as record.cfg does
+		$scene | Set-Content -LiteralPath (Join-Path $h 'demoq3\scene.cfg') -Encoding ascii
+		Set-KeepAwake $true
+		try {
+			$r = Invoke-Engine $h $autoexec '+exec scene.cfg'
+		} finally {
+			$log = Join-Path $h 'demoq3\qconsole.log'
+			if (Test-Path -LiteralPath $log) { Copy-Item -LiteralPath $log -Destination (Join-Path $out 'capture.log') }
+		}
+		$hashes = Join-Path $out 'hashes.txt'
+		if (-not (Test-Path -LiteralPath $hashes)) {
+			throw "no hashes.txt was written (exit $($r.ExitCode)), see $(Join-Path $out 'capture.log')"
+		}
+		$frames = @(Get-Content -LiteralPath $hashes).Count
+		@(
+			"label=$Label"
+			"mode=scene $SceneName"
+			"box=$Box"
+			"date=$((Get-Date).ToString('s'))"
+			"exe=$Exe $((Get-Item $Exe).LastWriteTime.ToString('s')) sha256=$((Get-FileHash $Exe).Hash.ToLowerInvariant())"
+			"assets=$AssetsDir"
+			"frames=$frames"
+			"seconds=$([math]::Round($r.Seconds, 1))"
+			"exit=$($r.ExitCode)"
+			'autoexec:'
+		) + ($autoexec | ForEach-Object { "  $_" }) + @('scene:') + ($scene | ForEach-Object { "  $_" }) |
+			Set-Content -LiteralPath (Join-Path $out 'meta.txt') -Encoding ascii
+		Write-Host ("captured {0} frames of scene {1} with {2} in {3:N1}s -> {4}" -f $frames, $SceneName, (Split-Path $Exe -Leaf), $r.Seconds, $out)
+	} finally {
+		Set-KeepAwake $false
+		Remove-GameHome $h
+	}
+}
+
 function Resolve-Capture([string]$NameOrPath) {
 	if (Test-Path -LiteralPath (Join-Path $NameOrPath 'hashes.txt')) { return (Resolve-Path $NameOrPath).Path }
 	$d = Join-Path $CapRoot "$Box\$NameOrPath"
@@ -457,9 +544,13 @@ $positional = @()
 $profileName = 'default'
 $perceptual = $false
 $sets = @()
+$sceneName = ''
+$assetsDir = ''
 for ($i = 1; $i -lt $args.Count; $i++) {
 	switch -Regex ($args[$i]) {
 		'^--?profile$' { $i++; $profileName = $args[$i]; break }
+		'^--?scene$' { $i++; $sceneName = $args[$i]; break }
+		'^--?assets$' { $i++; $assetsDir = $args[$i]; break }
 		'^--?perceptual$' { $perceptual = $true; break }
 		'^--?exe$' { $i++; $Exe = Join-Path $Build $args[$i]; break }
 		'^--?set$' { $sets += "set $($args[$i + 1]) `"$($args[$i + 2])`""; $i += 2; break }
@@ -477,6 +568,10 @@ switch ($command) {
 	'menu' {
 		if ($positional.Count -ne 1) { Show-Usage }
 		Invoke-Menu $positional[0] $sets
+	}
+	'scene' {
+		if ($positional.Count -ne 1 -or -not $sceneName) { Show-Usage }
+		Invoke-Scene $positional[0] $sceneName $assetsDir $sets
 	}
 	'compare' {
 		if ($positional.Count -ne 2) { Show-Usage }

@@ -58,6 +58,7 @@ set(QEACP_RENDERER_GL2_CXX
     ${SOURCE_DIR}/renderergl2/eacp/EacpShaders.h
     ${SOURCE_DIR}/renderergl2/eacp/EacpShaderStages.h
     ${SOURCE_DIR}/renderergl2/eacp/EacpPostShaders.h
+    ${SOURCE_DIR}/renderergl2/eacp/EacpShaderAnimation.h
     ${SOURCE_DIR}/renderergl2/eacp/RendererEacp.h
     ${SOURCE_DIR}/renderergl2/eacp/tr_eacp_bridge.h
 )

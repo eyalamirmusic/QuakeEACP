@@ -16,8 +16,12 @@ endif()
 
 include(CPM)
 
-# develop for now; pin to a commit once the port's build is settled.
-set(EACP_GIT_TAG "develop" CACHE STRING "The eacp branch, tag or commit to build against")
+# Pinned: develop at 43de65c4 (#471), the eacp 5c and 5d were built and
+# accepted against (5d needs eacp::GPU::halfToFloat, 5c OcclusionQueries and
+# storage buffers). An existing build cache keeps its old value: reconfigure
+# with -DEACP_GIT_TAG=<this> (or a fresh build dir) to move it.
+set(EACP_GIT_TAG "43de65c456081b2bb758958736de41b3b4209ac7" CACHE STRING
+    "The eacp branch, tag or commit to build against")
 
 CPMAddPackage(
     NAME eacp

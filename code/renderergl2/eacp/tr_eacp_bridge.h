@@ -100,6 +100,26 @@ from draw to draw are uniforms instead.
 #define QEACP_CALCLEVELS_PBR		0x0001	/* USE_PBR */
 #define QEACP_CALCLEVELS_FIRSTPASS	0x0002	/* FIRST_PASS: calclevels4xShader[0] */
 
+/* GPU animation (5c), on the programs that animate: MD3 frames lerped from
+   the static geometry's frame buffer (USE_VERTEX_ANIMATION), or IQM skinning
+   with the draw's bones (USE_BONE_ANIMATION). See qeacpDraw_t's animation. */
+#define QEACP_GENERIC_VERTEXANIM	0x0008
+#define QEACP_GENERIC_BONEANIM		0x0010
+#define QEACP_LIGHTALL_VERTEXANIM	0x0800
+#define QEACP_LIGHTALL_BONEANIM		0x1000
+#define QEACP_FOG_VERTEXANIM		0x0002
+#define QEACP_FOG_BONEANIM			0x0004
+
+/* The per-vertex records of a static geometry's side buffer
+   (QEacpR_GeometryDefineExtra), in float4s: an MD3's frames are
+   position, normal and tangent per vertex per frame (frame-major); an IQM's
+   skin is the bone indexes and the weights per vertex. A bone of the draw's
+   bones is the three rows of its 3x4 matrix. */
+#define QEACP_FRAME_RECORDS			3
+#define QEACP_SKIN_RECORDS			2
+#define QEACP_BONE_RECORDS			3
+#define QEACP_MAX_BONES				128	/* IQM_MAX_JOINTS */
+
 /* u_DeformGen's values (tr_local.h's deformGen_t, checked in the C half) */
 #define QEACP_DGEN_NONE				0
 #define QEACP_DGEN_WAVE_SIN			1
@@ -216,6 +236,15 @@ typedef struct {
 	float			invTexRes[4];	/* u_InvTexRes */
 	float			autoExposureMinMax[4];	/* u_AutoExposureMinMax */
 	float			toneMinAvgMaxLinear[4];	/* u_ToneMinAvgMaxLinear */
+
+	/* GPU animation (a *_VERTEXANIM or *_BONEANIM variant; static geometry
+	   only, whose side buffer holds the frames or the skin):
+	     vertex: x the current frame's first record / QEACP_FRAME_RECORDS
+	             (frame * vertices), y the old frame's, z u_VertexLerp
+	     bone:   bones holds numBones * QEACP_BONE_RECORDS float4s */
+	float				animation[4];
+	const float			*bones;
+	int					numBones;
 } qeacpDraw_t;
 
 /* GLS_* bits, as the C++ half reads stateBits. tr_rhi_eacp.c checks each
@@ -287,6 +316,17 @@ them are done: eacp keeps a replaced buffer alive for its encoder).
 */
 void	QEacpR_GeometryDefine( unsigned int id, const qeacpVertex_t *vertices, int numVertices, const void *indices, int indexBytes );
 void	QEacpR_GeometryDelete( unsigned int id );
+
+/* The static geometry's side buffer for GPU animation (an MD3's frames, an
+   IQM's skin; see QEACP_FRAME_RECORDS), read by vertexId in the shader: given
+   after QEacpR_GeometryDefine, which drops the previous one. */
+void	QEacpR_GeometryDefineExtra( unsigned int id, const float *data, int numFloats );
+
+/* The flares' depth test through occlusion queries (RHI_TestDepths): for each
+   point (GL window coordinates, xy[2i], xy[2i + 1]), whether a probe at
+   depths[i] passes a LEQUAL depth test there. Waits for the GPU. Returns 0
+   when it cannot answer (no frame, no target, no queries). */
+int		QEacpR_TestDepths( int count, const int *xy, const float *depths, int *visible );
 
 /* Changes whenever streamed ranges stop being valid (each view frame), so the
    C half knows when reuseStream may not be asked for. */

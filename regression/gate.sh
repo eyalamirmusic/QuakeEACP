@@ -8,6 +8,9 @@
 #   gate.sh menu LABEL [--set CVAR VALUE]... [--exe EXE]
 #                                                   capture the main menu and the console
 #                                                   (no demo; for --perceptual across backends)
+#   gate.sh scene LABEL --scene NAME [--assets DIR] [--set CVAR VALUE]... [--exe EXE]
+#                                                   run regression/scenes/NAME.cfg on a local
+#                                                   server and capture what it marks
 #
 # Same autoexec, pinned state, profiles, demo and capture layout as gate.ps1
 # (see README.md), so captures from either script compare with either script.
@@ -51,6 +54,7 @@ usage:
   gate.sh capture LABEL [--profile default|showcase|vanilla] [--set CVAR VALUE]... [--exe EXE]
   gate.sh compare A B [--perceptual]
   gate.sh menu LABEL [--set CVAR VALUE]... [--exe ioquake3|ioquake3-eacp]
+  gate.sh scene LABEL --scene NAME [--assets DIR] [--set CVAR VALUE]... [--exe EXE]
 EOF
 	exit 2
 }
@@ -294,6 +298,52 @@ do_menu() {
 	echo "captured $frames menu/console frames with $(basename "$Exe") in ${EngineSeconds}s, exit $EngineExit -> $out/menu, $out/console"
 }
 
+# A targeted scene (5c), gate.ps1's Invoke-Scene: regression/scenes/NAME.cfg
+# run on a local server (devmap, so setviewpos, testgun and fixedtime work),
+# its frames captured where the cfg says. @CAPTURE@ in the cfg is the capture
+# directory; --assets copies a directory's files into the throwaway home's
+# demoq3 (test models that are not ours to commit).
+do_scene() {
+	label=$1; scene=$2; assets=$3
+	check_label "$label"
+	sceneFile=$RegressionDir/scenes/$scene.cfg
+	[ -f "$sceneFile" ] || die "no scene $sceneFile"
+	resolve_exe
+	out=$CapRoot/$Box/$label
+	rm -rf "$out"; mkdir -p "$out"
+	new_game_home "scene-$label"
+	h=$GameHome
+	if [ -n "$assets" ]; then
+		[ -d "$assets" ] || die "no assets directory $assets"
+		cp -R "$assets"/. "$h/demoq3/"
+	fi
+	for g in baseq3 demoq3; do mkdir -p "$h/$g"; printf 2222222222222222 > "$h/$g/q3key"; done
+	case $(basename "$Exe") in *eacp*) maxfps=0 ;; *) maxfps=60 ;; esac
+	# comments and blank lines dropped, @CAPTURE@ replaced (sed's | is safe:
+	# labels and the captures root have no |)
+	grep -v -E '^[[:space:]]*(//|$)' "$sceneFile" | tr -d '\r' | sed "s|@CAPTURE@|$out|g" > "$h/demoq3/scene.cfg"
+	ae=$h/autoexec.in
+	{
+		printf '%s\n' 'set r_mode -1' 'set r_customwidth 640' 'set r_customheight 480' 'set r_fullscreen 0' \
+			'set r_noborder 0' 'set s_initsound 0' 'set in_mouse 0' 'set com_introplayed 1' \
+			'set cl_renderer opengl2' 'set sv_pure 0' 'set bot_enable 0' 'set r_gateCaptureEvery 1' \
+			'set r_drawSunRays 0' 'set r_flares 0' 'set con_notifytime 0' 'set cg_drawFPS 0' \
+			'set cg_lagometer 0' "set com_maxfps $maxfps" 'set r_swapInterval 0'
+		cat "$SetsFile"
+	} > "$ae"
+	# the scene runs once the engine is up (a map started from the autoexec,
+	# mid-initialisation, does not start), as record.cfg does
+	invoke_engine "$h" "$ae" "$out" +exec scene.cfg
+	cp "$h/demoq3/qconsole.log" "$out/capture.log" 2>/dev/null || true
+	[ -f "$out/hashes.txt" ] || die "no hashes.txt was written (exit $EngineExit), see $out/capture.log"
+	frames=$(wc -l < "$out/hashes.txt" | tr -d ' ')
+	write_meta "$out" "$ae" "label=$label" "mode=scene $scene" "box=$Box" "date=$(date +%Y-%m-%dT%H:%M:%S)" \
+		"exe=$Exe $(mtime "$Exe") sha256=$(sha256 "$Exe")" "assets=$assets" "frames=$frames" \
+		"seconds=$EngineSeconds" "exit=$EngineExit"
+	{ echo 'scene:'; sed 's/^/  /' "$h/demoq3/scene.cfg"; } >> "$out/meta.txt"
+	echo "captured $frames frames of scene $scene with $(basename "$Exe") in ${EngineSeconds}s, exit $EngineExit -> $out"
+}
+
 resolve_capture() {
 	if [ -f "$1/hashes.txt" ]; then (cd "$1" && pwd -P); return; fi
 	[ -f "$CapRoot/$Box/$1/hashes.txt" ] || die "no capture '$1' (looked for $CapRoot/$Box/$1/hashes.txt)"
@@ -432,9 +482,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 npos=0; pos1=; pos2=
+SceneName=; AssetsDir=
 while [ $# -gt 0 ]; do
 	case $1 in
 		--profile|-profile) [ $# -ge 2 ] || usage; Profile=$2; shift 2 ;;
+		--scene|-scene) [ $# -ge 2 ] || usage; SceneName=$2; shift 2 ;;
+		--assets|-assets) [ $# -ge 2 ] || usage; AssetsDir=$2; shift 2 ;;
 		--perceptual|-perceptual) Perceptual=1; shift ;;
 		--exe|-exe) [ $# -ge 2 ] || usage; ExeName=${2%.exe}; ExeName=${ExeName%.app}; shift 2 ;;
 		--set|-set) [ $# -ge 3 ] || usage; printf 'set %s "%s"\n' "$2" "$3" >> "$SetsFile"; shift 3 ;;
@@ -447,6 +500,7 @@ case $command in
 	record) [ $npos -eq 0 ] || usage; do_record ;;
 	capture) [ $npos -eq 1 ] || usage; do_capture "$pos1" "$Profile" ;;
 	menu) [ $npos -eq 1 ] || usage; do_menu "$pos1" ;;
+	scene) [ $npos -eq 1 ] && [ -n "$SceneName" ] || usage; do_scene "$pos1" "$SceneName" "$AssetsDir" ;;
 	compare) [ $npos -eq 2 ] || usage; do_compare "$pos1" "$pos2" ;;
 	*) usage ;;
 esac

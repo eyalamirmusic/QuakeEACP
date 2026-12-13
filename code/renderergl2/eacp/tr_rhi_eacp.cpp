@@ -84,7 +84,7 @@ struct BoundTarget
     int height = 0;
     PixelFormat format = PixelFormat::BGRA8Unorm;
     int samples = 1;
-    int signature = 0; // pipelineKey's bits 44-47: format code, log2 samples
+    int signature = 0; // pipelineKey's bits 48-51: format code, log2 samples
     bool* needsClear = nullptr;
     bool* depthValid = nullptr;
     const Texture* depthTexture = nullptr; // another target's plane, or null for its own
@@ -100,6 +100,7 @@ struct StaticGeometry
 {
     std::unique_ptr<Buffer> vertices;
     std::unique_ptr<Buffer> indices;
+    std::unique_ptr<Buffer> extra; // 5c: an MD3's frames or an IQM's skin
     std::int64_t bytes = 0;
 };
 
@@ -170,6 +171,14 @@ struct Backend
     int draws = 0;
     int pipelinesBuilt = 0;
     int programsBuilt = 0;
+
+    // 5c: the draws' bone matrices, streamed and read as a storage buffer
+    std::optional<StreamingBuffers> boneStream;
+
+    // 5c: the flares' depth probes (QEacpR_TestDepths)
+    std::unique_ptr<OcclusionQueries> queries;
+    std::unordered_map<int, std::unique_ptr<RenderPipeline>> probePipelines; // by target signature
+    std::vector<std::uint64_t> queryResults;
 };
 
 Backend backend;
@@ -197,9 +206,10 @@ int variantBitsFor(int program, int variant)
 {
     switch (program)
     {
-        case QEACP_PROGRAM_GENERIC: return variant & 0x7;
-        case QEACP_PROGRAM_LIGHTALL: return variant & 0x7ff;
-        case QEACP_PROGRAM_FOGPASS: return variant & QEACP_FOG_DEFORM;
+        case QEACP_PROGRAM_GENERIC: return variant & 0x1f;
+        case QEACP_PROGRAM_LIGHTALL: return variant & 0x1fff;
+        case QEACP_PROGRAM_FOGPASS:
+            return variant & (QEACP_FOG_DEFORM | QEACP_FOG_VERTEXANIM | QEACP_FOG_BONEANIM);
         case QEACP_PROGRAM_DLIGHT: return variant & QEACP_DLIGHT_DEFORM;
         case QEACP_PROGRAM_TONEMAP: return variant & QEACP_TONEMAP_PBR;
         case QEACP_PROGRAM_CALCLEVELS:
@@ -319,17 +329,19 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw, int targetSignature)
                                   | QEACP_GLS_DEPTHFUNC_EQUAL | QEACP_GLS_DEPTHFUNC_GREATER);
 
     // bits 0-18: GLS_*; 20-22 program; 23-24 sampling; 25-26 cull; 27 polygon
-    // offset; 28-31 colour mask; 32-43 the program's variant bits; 44-47 the
-    // target (format, sample count); 48-51 the program's high bits
+    // offset; 28-31 colour mask; 32-47 the program's variant bits (16: 5c's
+    // animation variants take lightall to 13); 48-51 the target (format,
+    // sample count); 52-55 the program's high bits. 56-63 are free.
+    static_assert(QEACP_PROGRAM_COUNT <= (1 << 7), "program does not fit bits 20-22 + 52-55");
     std::uint64_t key = bits;
     key |= (std::uint64_t) (draw.program & 0x7) << 20;
-    key |= (std::uint64_t) (targetSignature & 0xf) << 44;
-    key |= (std::uint64_t) ((draw.program >> 3) & 0xf) << 48;
+    key |= (std::uint64_t) (targetSignature & 0xf) << 48;
+    key |= (std::uint64_t) ((draw.program >> 3) & 0xf) << 52;
     key |= (std::uint64_t) samplingBitsFor(draw.program, draw.sampling) << 23;
     key |= (std::uint64_t) (draw.cull & 0x3) << 25;
     key |= (std::uint64_t) (draw.polygonOffset ? 1 : 0) << 27;
     key |= (std::uint64_t) (draw.colorMask & 0xf) << 28;
-    key |= (std::uint64_t) (variantBitsFor(draw.program, draw.variant) & 0xfff) << 32;
+    key |= (std::uint64_t) (variantBitsFor(draw.program, draw.variant) & 0xffff) << 32;
     return key;
 }
 
@@ -720,6 +732,48 @@ void clearQuad(bool color, bool depth, const float rgba[4], float depthValue)
     applyViewport();
 }
 
+/*
+-----------------------------------------------------------------------------
+GPU animation (5c)
+-----------------------------------------------------------------------------
+*/
+
+// Whether a draw animating on the GPU has what its shader reads: the static
+// geometry's side buffer, and for skinning the bones.
+bool animationReady(const qeacpDraw_t& draw, const StaticGeometry* geometry, int vertexBit, int boneBit)
+{
+    if (!(draw.variant & (vertexBit | boneBit)))
+        return true;
+
+    if (!geometry || !geometry->extra)
+        return false;
+
+    return !(draw.variant & boneBit) || (draw.bones && draw.numBones > 0);
+}
+
+// The frames or the skin from the geometry, the bones streamed; unbound for a
+// variant that does not animate, so no draw keeps a buffer that may go away.
+template <typename Program>
+void bindAnimation(Program& program,
+                   const qeacpDraw_t& draw,
+                   const StaticGeometry* geometry,
+                   int vertexBit,
+                   int boneBit)
+{
+    program.animation = asFloat4(draw.animation);
+    program.vertexData = BufferRange {};
+    program.bones = BufferRange {};
+
+    if (!(draw.variant & (vertexBit | boneBit)) || !geometry || !geometry->extra)
+        return;
+
+    program.vertexData = *geometry->extra;
+
+    if (draw.variant & boneBit)
+        program.bones = backend.boneStream->write(
+            draw.bones, (std::int64_t) sizeof(float) * 4 * QEACP_BONE_RECORDS * draw.numBones);
+}
+
 Texture& textureFor(unsigned int id)
 {
     if (id < backend.textures.size() && backend.textures[id].texture)
@@ -852,6 +906,12 @@ extern "C" int QEacpR_Init(void)
 
     backend.vertexStream.emplace(BufferUsage::Vertex);
     backend.indexStream.emplace(BufferUsage::Index);
+
+    // 5c: bones are read as a storage buffer, but streamed like vertices: a
+    // vertex arena is CPU-written in place (D3D12's upload heap), which a
+    // root shader-resource view reads as well; a Storage arena would be device
+    // memory and a staged copy per draw
+    backend.boneStream.emplace(BufferUsage::Vertex);
 
     auto descriptor = TextureDescriptor {};
     descriptor.width = 1;
@@ -1254,6 +1314,22 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             return;
     }
 
+    // 5c: a GPU-animated draw is static geometry with its side buffer (and its
+    // bones); without them its shader would read nothing
+    {
+        int vertexBit = 0, boneBit = 0;
+
+        if (draw->program == QEACP_PROGRAM_GENERIC)
+            vertexBit = QEACP_GENERIC_VERTEXANIM, boneBit = QEACP_GENERIC_BONEANIM;
+        else if (draw->program == QEACP_PROGRAM_LIGHTALL)
+            vertexBit = QEACP_LIGHTALL_VERTEXANIM, boneBit = QEACP_LIGHTALL_BONEANIM;
+        else if (draw->program == QEACP_PROGRAM_FOGPASS)
+            vertexBit = QEACP_FOG_VERTEXANIM, boneBit = QEACP_FOG_BONEANIM;
+
+        if (!animationReady(*draw, geometry, vertexBit, boneBit))
+            return;
+    }
+
     if (!beginPass(false, nullptr, false))
         return;
 
@@ -1316,6 +1392,8 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             program.fogDepth = asFloat4(draw->fogDepth);
             program.fogColorMask = asFloat4(draw->fogColorMask);
             program.image = diffuse;
+            bindAnimation(
+                program, *draw, geometry, QEACP_GENERIC_VERTEXANIM, QEACP_GENERIC_BONEANIM);
             break;
         }
 
@@ -1347,6 +1425,8 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             program.normalMap = textureFor(draw->textures[QEACP_TEXTURE_NORMAL]);
             program.deluxeMap = textureFor(draw->textures[QEACP_TEXTURE_DELUXE]);
             program.specularMap = textureFor(draw->textures[QEACP_TEXTURE_SPECULAR]);
+            bindAnimation(
+                program, *draw, geometry, QEACP_LIGHTALL_VERTEXANIM, QEACP_LIGHTALL_BONEANIM);
             break;
         }
 
@@ -1360,6 +1440,7 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             program.fogDistance = asFloat4(draw->fogDistance);
             program.fogDepth = asFloat4(draw->fogDepth);
             program.color = asFloat4(draw->color);
+            bindAnimation(program, *draw, geometry, QEACP_FOG_VERTEXANIM, QEACP_FOG_BONEANIM);
             break;
         }
 
@@ -1420,6 +1501,7 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
     pass.setPipeline(*pipeline);
     pass.setUniforms(*variant.program);
     variant.program->bindTextures(pass);
+    variant.program->bindBuffers(pass); // 5c: the animation's, where bound
 
     if (geometry)
     {
@@ -1564,6 +1646,175 @@ extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba
                     break;
             }
         }
+    }
+
+    return 1;
+}
+
+/*
+-----------------------------------------------------------------------------
+5c: GPU animation's side buffers and the flares' occlusion queries
+-----------------------------------------------------------------------------
+*/
+
+extern "C" void QEacpR_GeometryDefineExtra(unsigned int id, const float* data, int numFloats)
+{
+    auto found = backend.geometry.find(id);
+
+    if (found == backend.geometry.end())
+        return;
+
+    auto& geometry = found->second;
+
+    if (geometry.extra)
+    {
+        geometry.bytes -= geometry.extra->size();
+        backend.staticBytes -= geometry.extra->size();
+        geometry.extra.reset();
+    }
+
+    if (!data || numFloats <= 0)
+        return;
+
+    const auto bytes = (std::int64_t) sizeof(float) * numFloats;
+
+    geometry.extra = std::make_unique<Buffer>(
+        Device::shared(), data, bytes, BufferUsage::Storage, BufferStorage::Device);
+
+    if (!geometry.extra->isValid())
+    {
+        geometry.extra.reset();
+        return;
+    }
+
+    geometry.bytes += bytes;
+    backend.staticBytes += bytes;
+}
+
+namespace
+{
+// A depth probe: the clear quad at the probe's depth, tested LEQUAL against
+// what the frame drew, writing nothing. The scissor makes it one pixel. One
+// per bound-target kind (5d: the HDR renderFbo, multisampled or not).
+const RenderPipeline* probePipeline(const BoundTarget& target)
+{
+    auto& slot = backend.probePipelines[target.signature];
+
+    if (slot)
+        return slot.get();
+
+    if (!backend.clearProgram)
+        backend.clearProgram = std::make_unique<ClearProgram>();
+
+    if (!backend.clearLibrary)
+        backend.clearLibrary.emplace(Device::shared(), backend.clearProgram->source());
+
+    auto descriptor = RenderPipelineDescriptor {};
+    descriptor.library = &*backend.clearLibrary;
+    descriptor.vertexLayout = backend.clearProgram->vertexLayout();
+    descriptor.colorFormat = target.format;
+    descriptor.sampleCount = target.samples;
+    descriptor.colorWriteMask = ColorWriteMask::none();
+    descriptor.depth = true;
+    descriptor.depthCompare = CompareFunction::LessEqual;
+    descriptor.depthWrite = false;
+
+    auto pipeline = std::make_unique<RenderPipeline>(Device::shared(), descriptor);
+
+    if (!pipeline->isValid())
+        return nullptr;
+
+    slot = std::move(pipeline);
+    return slot.get();
+}
+} // namespace
+
+// glReadPixels of one depth texel per flare, as occlusion queries: a pass of
+// its own names the query set, each probe is a query, and the frame is
+// submitted and waited for so the answer is this frame's (GL's readback
+// waits too, once per flare; this waits once per view).
+extern "C" int QEacpR_TestDepths(int count, const int* xy, const float* depths, int* visible)
+{
+    // the bound target's depth (5d: tr.renderFbo's when HDR or MSAA is on,
+    // a multisampled plane counting samples as GL's resolved read would not)
+    BoundTarget target;
+
+    if (count <= 0 || !backend.frame || !boundTarget(target) || !*target.depthValid)
+        return 0;
+
+    if (!Device::shared().supportsOcclusionQueries())
+        return 0;
+
+    if (!backend.queries || backend.queries->size() < count)
+    {
+        backend.queries = std::make_unique<OcclusionQueries>(Device::shared(), count < 256 ? 256 : count);
+
+        if (!backend.queries->isValid())
+        {
+            backend.queries.reset();
+            return 0;
+        }
+    }
+
+    const auto* pipeline = probePipeline(target);
+
+    if (!pipeline)
+        return 0;
+
+    endPass();
+
+    auto descriptor = RenderPassDescriptor {};
+    descriptor.clear = false;
+    descriptor.depthAction = DepthAction::Resume;
+    descriptor.depthTarget.texture = target.depthTexture;
+    descriptor.occlusionQueries = backend.queries.get();
+    descriptor.label = "renderergl2 flare probes";
+
+    auto pass = backend.frame->beginPass(*target.texture, descriptor);
+
+    static const ClearVertex quad[6] = {
+        {{-1.f, 1.f}}, {{-1.f, -1.f}}, {{1.f, -1.f}}, {{-1.f, 1.f}}, {{1.f, -1.f}}, {{1.f, 1.f}}};
+
+    const auto vertices = backend.vertexStream->write(quad, sizeof(quad));
+    auto& program = *backend.clearProgram;
+
+    pass.clearViewport();
+    pass.setPipeline(*pipeline);
+    pass.setVertexBuffer(vertices);
+
+    for (int i = 0; i < count; i++)
+    {
+        const int x = xy[i * 2 + 0];
+        const int y = xy[i * 2 + 1];
+
+        // off the target there is no depth to test; GL reads nothing there
+        // either, so the flare is hidden
+        if (x < 0 || y < 0 || x >= target.width || y >= target.height)
+            continue;
+
+        program.color = Array<float, 4> {0.f, 0.f, 0.f, 0.f};
+        program.depth = Array<float, 4> {depths[i], 0.f, 0.f, 0.f};
+
+        pass.setScissorRect(toTarget(GLRect {x, y, 1, 1, true}, target.height));
+        pass.setUniforms(program);
+        pass.beginOcclusionQuery(i, OcclusionMode::SampleCount);
+        pass.draw(6);
+        pass.endOcclusionQuery();
+    }
+
+    pass.end();
+    backend.frame->flush();
+
+    backend.queryResults.assign((std::size_t) count, 0);
+    backend.queries->read(backend.queryResults);
+
+    for (int i = 0; i < count; i++)
+    {
+        const int x = xy[i * 2 + 0];
+        const int y = xy[i * 2 + 1];
+        const bool inside = x >= 0 && y >= 0 && x < target.width && y < target.height;
+
+        visible[i] = inside && backend.queryResults[(std::size_t) i] != 0;
     }
 
     return 1;

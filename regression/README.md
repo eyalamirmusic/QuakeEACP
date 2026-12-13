@@ -76,6 +76,43 @@ cursor blink) differs between runs and between executables: compare menu
 captures with `--perceptual` only. `--exe` picks any executable in the build
 directory; `ioquake3-eacp.exe` has renderergl2 linked in on eacp.
 
+### Targeted scenes
+
+```powershell
+$off = '--set', 'r_hdr', '0', '--set', 'r_postProcess', '0'
+pwsh regression\gate.ps1 scene md3-gl --scene md3lerp @off
+pwsh regression\gate.ps1 scene md3-eacp --scene md3lerp @off --exe ioquake3-eacp.exe
+pwsh regression\gate.ps1 compare md3-gl md3-eacp --perceptual
+pwsh regression\gate.ps1 scene iqm-gl --scene iqm --assets C:\Data\QuakeEACP-assets\mrfixit @off
+```
+
+`scene` runs `regression\scenes\NAME.cfg` (comments and blank lines dropped,
+`@CAPTURE@` replaced by the capture directory) with `+exec` once the engine is
+up, on a local `devmap` server, so `setviewpos`, `testgun`/`testmodel` and
+`nextframe` work. The cfg toggles `r_gateCapture` around the frames it wants
+(every frame while on). It sets `fixedtime 16` before the map, so every frame
+of the run is 16 ms of game time and GL and eacp capture the same moment;
+anything on wall-clock time still differs. `r_drawSunRays` and `r_flares` are
+off unless `--set` says otherwise; there is no profile (pass `r_hdr 0
+r_postProcess 0` to compare against eacp before 5d). The scenes end with
+`gfxmeminfo`, which puts the eacp backend's counters in `capture.log`.
+
+- `md3lerp`: Sarge's `upper.md3` as a test gun, halfway (backlerp 0.5) between
+  frames 0 and 41.
+- `iqm`: an IQM, `models/mrfixit.iqm`, the same way. `--assets DIR` copies DIR
+  into the throwaway home's `demoq3`. The demo pak has no IQM or MDR; the test
+  model is Mr. Fixit from the IQM SDK (https://github.com/lsalzman/iqm,
+  `demo/mrfixit.iqm`, `Body.tga`, `Head.tga`; by geartrooper and Acord,
+  CC-BY-NC 3.0, so it is fetched, not committed). ioq3 refuses an IQM mesh of
+  1000 vertices or more and Mr. Fixit's body has 1476: split it first, into
+  meshes of at most 990 vertices (rebuild the vertex arrays per mesh, remap the
+  triangles, drop the adjacency). On `win` the split model is at
+  `C:\Data\QuakeEACP-assets\mrfixit\models\mrfixit.iqm`, with the two TGAs at
+  the root of that directory, where the IQM's materials look for them.
+- `portal`: in front of q3dm7's portal (`misc_portal_surface` at 1078 -832
+  -384), whose view is drawn through `R_MirrorViewBySurface`. The demo maps
+  have no mirror.
+
 Environment overrides: `QEACP_BUILD` (default `C:\Build\QuakeEACP\Release`),
 `QEACP_DEMO_DATA` (`C:\Data\q3demo`), `QEACP_CAPTURES`
 (`C:\Data\QuakeEACP-captures`) and `GATE_TIMEOUT` (300 s per engine run; the
@@ -102,7 +139,11 @@ regression/gate.sh capture metal1 --exe ioquake3-eacp --set r_hdr 0 --set r_post
 regression/gate.sh compare metal1 metal2                  # exit 1 if any frame moved
 regression/gate.sh compare metal1 ~/caps/p5b-gl --perceptual
 regression/gate.sh menu eacp --exe ioquake3-eacp
+regression/gate.sh scene iqm-metal --scene iqm --assets ~/Data/QuakeEACP-assets/mrfixit --exe ioquake3-eacp
 ```
+
+`scene` is `gate.ps1 scene` (see "Targeted scenes" above): the same cfgs,
+autoexec and `--assets` copy.
 
 - `--perceptual` runs `python3 -I` with the standard library only (zlib), no
   Pillow or numpy. It prints the same per-frame table and summary as

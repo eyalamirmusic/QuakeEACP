@@ -28,10 +28,13 @@
 //     compiled once per QEACP_SAMPLING_* combination of its diffuse texture;
 //     a lightmap or deluxemap is always sampled linear and clamped, which is
 //     how the engine creates them.
-//   - Not here yet: vertex and bone animation on the GPU (the engine is told
-//     there is none, so md3 frames are lerped on the CPU and IQM skinned
-//     there; 5c), the sun's shadow map, parallax and cube maps (5e/5f).
+//   - Vertex and bone animation (5c) read their second stream, bone indexes
+//     and bone matrices out of storage buffers by vertexId()
+//     (EacpShaderAnimation.h), the EDSL having one per-vertex stream and no
+//     uniform arrays; the *_VERTEXANIM / *_BONEANIM variant bits switch them.
+//   - Not here yet: the sun's shadow map, parallax and cube maps (5e/5f).
 
+#include "EacpShaderAnimation.h"
 #include "EacpShaderStages.h"
 #include "tr_eacp_bridge.h"
 
@@ -75,6 +78,19 @@ struct GenericProgram final : ShaderProgram
         auto st0 = vertexInput(&qeacpVertex_t::st0);
         auto st1 = vertexInput(&qeacpVertex_t::st1);
         auto color = vertexInput(&qeacpVertex_t::color);
+
+        if (variant & QEACP_GENERIC_VERTEXANIM)
+        {
+            auto frames = Animation::Frames(vertexData, vertexId(), animation);
+            position = frames.position();
+            normal = frames.normal();
+        }
+        else if (variant & QEACP_GENERIC_BONEANIM)
+        {
+            auto skin = Animation::Skin(vertexData, bones, vertexId());
+            position = skin.position(position);
+            normal = skin.direction(normal);
+        }
 
         if (variant & QEACP_GENERIC_DEFORM)
             position = deformPosition(
@@ -135,6 +151,9 @@ struct GenericProgram final : ShaderProgram
     Uniform<Float4> fogDepth;
     Uniform<Float4> fogColorMask;
     Uniform<Texture2D> image;
+    Uniform<Float4> animation;          // 5c: qeacpDraw_t's
+    Uniform<InputBuffer> vertexData;    // 5c: the frames or the skin
+    Uniform<InputBuffer> bones;         // 5c
 
     EACP_SHADER(modelViewProjection,
                 baseColor,
@@ -155,7 +174,10 @@ struct GenericProgram final : ShaderProgram
                 fogDistance,
                 fogDepth,
                 fogColorMask,
-                image)
+                image,
+                animation,
+                vertexData,
+                bones)
 };
 
 // lightall_vp.glsl / lightall_fp.glsl with a light type (lightmap, vector or
@@ -193,6 +215,21 @@ struct LightAllProgram final : ShaderProgram
         auto st0 = vertexInput(&qeacpVertex_t::st0);
         auto st1 = vertexInput(&qeacpVertex_t::st1);
         auto color = vertexInput(&qeacpVertex_t::color);
+
+        if (has(QEACP_LIGHTALL_VERTEXANIM))
+        {
+            auto frames = Animation::Frames(vertexData, vertexId(), animation);
+            position = frames.position();
+            normal = frames.normal();
+            tangentIn = frames.tangent();
+        }
+        else if (has(QEACP_LIGHTALL_BONEANIM))
+        {
+            auto skin = Animation::Skin(vertexData, bones, vertexId());
+            position = skin.position(position);
+            normal = skin.direction(normal);
+            tangentIn = float4(skin.direction(tangentIn.xyz()), tangentIn.w());
+        }
 
         // ---- vertex ----
 
@@ -413,6 +450,9 @@ struct LightAllProgram final : ShaderProgram
     Uniform<Texture2D> normalMap;
     Uniform<Texture2D> deluxeMap;
     Uniform<Texture2D> specularMap;
+    Uniform<Float4> animation;          // 5c: qeacpDraw_t's
+    Uniform<InputBuffer> vertexData;    // 5c: the frames or the skin
+    Uniform<InputBuffer> bones;         // 5c
 
     EACP_SHADER(modelViewProjection,
                 modelMatrix,
@@ -437,7 +477,10 @@ struct LightAllProgram final : ShaderProgram
                 lightMap,
                 normalMap,
                 deluxeMap,
-                specularMap)
+                specularMap,
+                animation,
+                vertexData,
+                bones)
 };
 
 // fogpass_vp.glsl / fogpass_fp.glsl
@@ -454,6 +497,19 @@ struct FogPassProgram final : ShaderProgram
         auto position = vertexInput(&qeacpVertex_t::xyz);
         auto normal = vertexInput(&qeacpVertex_t::normal);
         auto st0 = vertexInput(&qeacpVertex_t::st0);
+
+        if (variant & QEACP_FOG_VERTEXANIM)
+        {
+            auto frames = Animation::Frames(vertexData, vertexId(), animation);
+            position = frames.position();
+            normal = frames.normal();
+        }
+        else if (variant & QEACP_FOG_BONEANIM)
+        {
+            auto skin = Animation::Skin(vertexData, bones, vertexId());
+            position = skin.position(position);
+            normal = skin.direction(normal);
+        }
 
         if (variant & QEACP_FOG_DEFORM)
             position = deformPosition(
@@ -475,8 +531,19 @@ struct FogPassProgram final : ShaderProgram
     Uniform<Float4> fogDistance;
     Uniform<Float4> fogDepth;
     Uniform<Float4> color;
+    Uniform<Float4> animation;          // 5c: qeacpDraw_t's
+    Uniform<InputBuffer> vertexData;    // 5c: the frames or the skin
+    Uniform<InputBuffer> bones;         // 5c
 
-    EACP_SHADER(modelViewProjection, deform, deformParams, fogDistance, fogDepth, color)
+    EACP_SHADER(modelViewProjection,
+                deform,
+                deformParams,
+                fogDistance,
+                fogDepth,
+                color,
+                animation,
+                vertexData,
+                bones)
 };
 
 // dlight_vp.glsl / dlight_fp.glsl
