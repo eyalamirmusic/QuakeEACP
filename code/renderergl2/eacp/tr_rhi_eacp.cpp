@@ -179,24 +179,6 @@ Array<float, 4> asFloat4(const float v[4])
     return Array<float, 4> {v[0], v[1], v[2], v[3]};
 }
 
-// IEEE 754 binary16 to float: a RGBA16F target read back (5d)
-float halfToFloat(std::uint16_t half)
-{
-    const int sign = (half >> 15) & 1;
-    const int exponent = (half >> 10) & 0x1f;
-    const int mantissa = half & 0x3ff;
-    float value;
-
-    if (exponent == 0)
-        value = std::ldexp((float) mantissa, -24);
-    else if (exponent == 31)
-        value = mantissa ? NAN : INFINITY;
-    else
-        value = std::ldexp((float) (mantissa | 0x400), exponent - 25);
-
-    return sign ? -value : value;
-}
-
 Array<float, 16> asFloat4x4(const float m[16])
 {
     return Array<float, 16> {m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
@@ -983,6 +965,10 @@ extern "C" void QEacpR_TextureUpload(
     region.size = TextureExtent {width, height, 1};
 
     backend.textures[id].texture->updateSubresource(region, rgba);
+
+    // a target given contents (the levels images, made targets after they
+    // were filled) is not cleared by its first pass
+    backend.textures[id].needsClear = false;
 }
 
 extern "C" void QEacpR_TextureDelete(unsigned int id)
@@ -1559,7 +1545,7 @@ extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba
                     std::memcpy(half, src + i * 8, sizeof(half));
 
                     for (int k = 0; k < 4; k++)
-                        dst[i * 4 + k] = toByte(halfToFloat(half[k]));
+                        dst[i * 4 + k] = toByte(eacp::GPU::halfToFloat(half[k]));
                     break;
                 }
 
