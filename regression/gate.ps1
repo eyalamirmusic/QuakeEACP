@@ -274,6 +274,13 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 	$eacp = (Split-Path $Exe -Leaf) -like '*eacp*'
 	$h = New-GameHome "menu-$Label"
 	try {
+		# a well-formed (unchecksummed) CD key, so q3_ui opens the main menu
+		# rather than its CD key screen
+		foreach ($game in 'baseq3', 'demoq3') {
+			New-Item -ItemType Directory -Force -Path (Join-Path $h $game) | Out-Null
+			Set-Content -LiteralPath (Join-Path $h "$game\q3key") -Value '2222222222222222' -NoNewline -Encoding ascii
+		}
+
 		# the main menu after 300 command-buffer frames, the console 120 after
 		# it was opened (it has finished sliding by then); wait counts
 		# Cbuf_Execute calls, several to a rendered frame, so each window is
@@ -288,8 +295,6 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 			'set in_mouse 0'
 			'set net_enabled 0'
 			'set com_introplayed 1'
-			# the main menu, not the CD key screen q3_ui opens without a q3key
-			'set ui_cdkeychecked 1'
 			'set cl_renderer opengl2'
 			'set r_gateCaptureEvery 1'
 			# gamma and overbright baked into the textures on both, so the
