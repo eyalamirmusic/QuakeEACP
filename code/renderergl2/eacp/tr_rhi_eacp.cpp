@@ -34,6 +34,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -735,7 +736,16 @@ extern "C" void QEacpR_TextureDefine(unsigned int id, int width, int height, int
     descriptor.mipLevels = levels > 1 ? levels : 0;
 
     auto& slot = backend.textures[id];
-    slot.texture = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
+
+    // The engine uploads every level itself (RHI_TexSubImage per level, the
+    // CPU's mips). With mipLevels the pixel-pointer constructor refuses null
+    // pixels (a chain only the CPU fills, and none given), so a mipmapped
+    // texture is made from no subresources: every level left to the uploads.
+    if (levels > 1)
+        slot.texture = std::make_unique<Texture>(
+            Device::shared(), descriptor, std::span<const TextureSubresource> {});
+    else
+        slot.texture = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
     slot.levels = levels;
 
     if (!slot.texture->isValid())

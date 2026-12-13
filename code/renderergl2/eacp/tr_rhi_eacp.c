@@ -1636,7 +1636,7 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 
 	if ( eacp.logDraws && eacp.logDraws->integer > 0 )
 	{
-		static const qeacpVertex_t none;
+		static const qeacpVertex_t none = { { 0.0f } };
 		const qeacpVertex_t *v0 = draw.vertices ? &draw.vertices[0] : &none;
 
 		ri.Printf( PRINT_ALL, "eacp draw: prog %d var 0x%x tex %u (%dx%d) lm %u samp %d bits 0x%x cull %d idx %d vtx %d "
