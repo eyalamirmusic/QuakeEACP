@@ -58,7 +58,12 @@ struct GenericProgram final : ShaderProgram
 
         // GenTexCoords: TCGEN_LIGHTMAP, TCGEN_ENVIRONMENT_MAPPED and
         // TCGEN_VECTOR, attr_TexCoord0 for anything else
-        auto viewer = normalize(localViewOrigin.xyz() - position);
+        // normalize without the NaN normalize gives at the viewer's own
+        // position (every 2D vertex at (0, 0, 0) with a zero origin): select
+        // is arithmetic on some backends, so a NaN in the branch not taken
+        // still poisons the result
+        auto toViewer = localViewOrigin.xyz() - position;
+        auto viewer = toViewer * rsqrt(max(dot(toViewer, toViewer), 1e-20f));
         auto reflected = reflect(viewer, normal);
         auto environment = float2(reflected.y() * -0.5f + 0.5f, reflected.z() * 0.5f + 0.5f);
         auto vector = float2(dot(position, tcGenVector0.xyz()), dot(position, tcGenVector1.xyz()));

@@ -290,6 +290,10 @@ function Invoke-Menu([string]$Label, [string[]]$Sets) {
 			'set com_introplayed 1'
 			'set cl_renderer opengl2'
 			'set r_gateCaptureEvery 1'
+			# gamma and overbright baked into the textures on both, so the
+			# captured frame is what the window shows (eacp's hardware gamma
+			# is applied after the capture, in the present)
+			'set r_ignorehwgamma 1'
 			"set com_maxfps $(if ($eacp) { 0 } else { 60 })"
 			'set r_swapInterval 0'
 		) + $Sets + @(
