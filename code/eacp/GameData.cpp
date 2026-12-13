@@ -79,6 +79,15 @@ void log(const std::string& text)
     std::fprintf(stderr, "eacp game data: %s\n", text.c_str());
 }
 
+// std::getenv, which MSVC deprecates (C4996); only ever read on the main thread
+const char* environment(const char* name)
+{
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+    return std::getenv(name);
+}
+
 std::string lower(std::string text)
 {
     std::transform(text.begin(),
@@ -114,7 +123,7 @@ std::string setupMode()
     if (auto* value = commandLineValue("qeacp_dataSetup"))
         return lower(*value);
 
-    if (auto* env = std::getenv("QEACP_DATA_SETUP"))
+    if (auto* env = environment("QEACP_DATA_SETUP"))
         return lower(env);
 
     return "ask";
@@ -758,7 +767,7 @@ void Setup::startDownload()
 
     downloading = true;
 
-    if (auto* force = std::getenv("QEACP_DEMO_FORCE_FALLBACK"); force && *force && *force != '0')
+    if (auto* force = environment("QEACP_DEMO_FORCE_FALLBACK"); force && *force && *force != '0')
     {
         failures.push_back("archive.org pak: skipped (QEACP_DEMO_FORCE_FALLBACK)");
         downloadInstaller(0);
