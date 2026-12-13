@@ -10,7 +10,8 @@ I/O). The template is the dhewm3 port: `git -C ~/Code/dhewm3 show 1b8e61d^:plan.
 with eacp and MakeASound (0), the regression gate (1), the renderer seam under
 renderergl2 at a 100% identical gate (2), the software mixer on MakeASound for both
 executables (3), and `ioquake3-eacp` on the eacp host with a null renderer (4).
-Phase 5a (renderergl2 on an eacp RHI: frame, 2D, menu and console) is done on D3D12.
+Phase 5a (renderergl2 on an eacp RHI: frame, 2D, menu and console) is done on D3D12,
+and its menu and console also render on Metal (macOS) and Vulkan (Linux).
 Early Phase 7: `ioquake3-eacp` and `ioq3ded` also build and run on Linux (aarch64,
 Vulkan/Wayland) and macOS (Metal `.app`, native or universal), and the macOS/Linux
 hosts have the G10 fallback timer (see Phase 7's as-built note). Both were merged on
@@ -810,7 +811,9 @@ captures):
   `QEACP_Frame` between `Renderer::beginFrame` and `endFrame`, and `update` only
   polls input and follows a quit. The engine starts at the first render after the
   host has the window. Checked on `win-desktop`: `render` keeps running while the
-  window is minimised on D3D12, so G10 stays closed on Windows. G21.
+  window is minimised on D3D12, so G10 stays closed on Windows. G21. On macOS
+  and Linux the fallback timer steps the engine frame-less instead (Phase 7's
+  as-built note).
 - **Window size.** `r_mode` (not -2) resizes the window to the mode through
   `QEACP_Host_SetWindowSize`; `r_mode -2` takes the drawable's size. The view's
   sample count is 1 (the target is what is drawn into).
@@ -840,6 +843,30 @@ captures):
   live window).
 - SDL exe gate: `default` 800/800 frames identical to a capture made before 5a;
   `showcase` and `vanilla` 800/800 identical to the last Phase 4 captures.
+
+**5a on Metal and Vulkan (branch `phase5-int`, 5a merged with Phase 7's
+bring-up).** The same menu run everywhere: `gate.ps1 menu` on Windows, and on
+macOS/Linux a shell twin of it (same autoexec and command line; there is no POSIX
+gate script in the tree yet). Compared with `gate.ps1 compare --perceptual` on
+`win` against the 5a captures (`p5a-menu-eacp`, `p5a-menu-gl`):
+
+- **Windows** (`win-desktop`, D3D12): `QEACP_RENDERER=GL2` and `NULL` both build
+  with no warnings. Menu against `p5a-menu-eacp`: mean 0.06, against
+  `p5a-menu-gl` 2.19 (5a: 2.18). Console: 0.23 and 3.40 (5a: 3.25). Unchanged,
+  exit 0.
+- **macOS** (built on `macbook`, run on studio, Apple M4 Max, Metal): menu mean
+  1.65 against the D3D12 capture, 1.34 against GL; console 10.7 and 10.8.
+- **Linux** (`linux`, Apple M1 Max, Vulkan via Asahi, under a headless
+  `kwin_wayland --virtual` because the desktop session was locked): menu mean
+  0.89 against D3D12, 1.96 against GL; console 14.0 and 13.4.
+- The higher numbers are wall-clock animation, not the backends: the console's
+  scrolling background and its text (paths, version) above row 225, the banner
+  flames in the menu's top 120 rows. Below the console the frames are the
+  same: against D3D12, max 1, mean 0.005 on both Metal and Vulkan, and Metal
+  against Vulkan is identical there. No y-flip, clip-z or format fix-ups were
+  needed in the RHI for either backend.
+- Found and worked around on Linux: G24 (a crash on quit through the display
+  link's tick, exit code 2).
 
 ### Phase 6: removal
 
@@ -944,8 +971,21 @@ tree, with the null renderer, built against eacp `146b7640` and MakeASound
   - Not checked: a real minimise or occlusion. Studio's screen was locked, and
     System Events got no window from the process. Also not checked: anything
     on Linux.
-  - **Phase 5 note:** once `Com_Frame` moves into `render()`, a fallback frame has
-    no open `GPU::Frame`, so the renderer has to skip drawing on it.
+  - **After the merge with 5a (`phase5-int`)**, the engine's frame runs in
+    `View::render`, so the timer watches `render` instead (stamped at its end,
+    so a long frame such as the engine's start is not taken for a stall) and
+    calls `View::stepWithoutFrame`: input, the quit check and `QEACP_Frame`
+    with no `GPU::Frame` open. renderergl2's eacp backend then drops every draw
+    and clear, opens no pass, presents nothing and refuses readbacks (G21);
+    texture and buffer uploads still land. Still compiled out on Windows.
+  - Run for real on Linux (`linux`): with the KDE session locked, KWin sends no
+    frame callbacks after the first frame; the timer took over, the menu run
+    went on frame-less to its `quit` and exited 0 (its gate frames are black,
+    as nothing was rendered). In a run whose headless KWin went away mid-run,
+    it took over and the engine quit cleanly too. A take-over and hand-back
+    pair was seen under gdb, where the engine's start took over 100 ms. Not
+    run on macOS: studio was locked again, osascript has no assistive access,
+    and `NSRunningApplication.hide` is refused while locked.
 - Shared CMake changes:
   - `cmake/libraries/sdl.cmake`, `renderer_gl1.cmake` and `renderer_gl2.cmake` now
     skip SDL and the GL renderers unless the SDL client is built. **Phase 5 must
@@ -1051,7 +1091,7 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G7 | Fragment-coordinate builtin (dhewm3 gap 27) | **closed** (top-left, pixel centres at .5, all backends) | SSAO, shadowmask (screen-space lookups) | — |
 | G8 | Modifier keys, mouse buttons 4/5, wheel | **partial**: Windows/Linux view callbacks deliver modifier keys, macOS doesn't (dhewm3 gap 9); `MouseButton {Left,Right,Middle,Other}`, so no `MOUSE4/5` (gap 15); wheel is on view callbacks but `GameInput` has no scroll event (gap 31); `backendOwnsKeys/Mouse` are private (gap 30) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Wheel from view callbacks; file the rest |
 | G9 | Text input / IME vs positional keys | **partial**: `KeyEvent::characters` works for `SE_CHAR`; no desktop IME/composition | console typing, `SE_CHAR` | `KeyEvent::characters`, as dhewm3 did |
-| G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13). On Linux/Wayland `GPUView` stays idle while the surface is hidden (no frame callbacks) | gate captures, listen servers, net and sound stall | Windows: none needed, as D3D12's `GPUView::update` keeps ticking while minimised (checked in Phase 4). macOS and Linux: **done**, `code/eacp/FallbackTimer` drives `View::update` at 60 Hz after 100 ms without a display tick (early Phase 7). `caffeinate`/`SetThreadExecutionState` during captures |
+| G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13). On Linux/Wayland `GPUView` stays idle while the surface is hidden (no frame callbacks) | gate captures, listen servers, net and sound stall | Windows: none needed, as D3D12's `GPUView::update` keeps ticking while minimised (checked in Phase 4). macOS and Linux: **done**, `code/eacp/FallbackTimer` steps the engine at 60 Hz after 100 ms without a `render` (early Phase 7; since `phase5-int` through `View::stepWithoutFrame`, G21). `caffeinate`/`SetThreadExecutionState` during captures |
 | G11 | **EDSL uniform arrays** | **open** (README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | `Uniform<InputBuffer>` + `read4` ×4 per matrix |
 | G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **open** (per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | `InputBuffer` indexed by `vertexId`, or a hand-written `VertexLayout`; `UByte4Norm` ×255 for indexes |
 | G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **open** | `lightall` (7 bundles) | Share samplers across textures; fixed sampling per family |
@@ -1062,9 +1102,10 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G18 | **No `WM_XBUTTON*` handling on Windows** (found in Phase 4; see G8) | **open** | `MOUSE4`/`MOUSE5` | None |
 | G19 | **`WM_SYSKEYDOWN` goes to `DefWindowProc`** on Windows (found in Phase 4) | **open**, not tested: a lone Alt or F10 may open the window's system menu and take the keys | Alt and F10 binds | Handle `WM_SYSKEYDOWN`/`WM_SYSKEYUP` as key events and swallow them (keeping Alt+F4) |
 | G20 | **`quake3://` protocol handler on macOS** (found in early Phase 7). The SDL client gets the URL through `SDL_DROPFILE` (`sdl_input.c`) and declares `CFBundleURLTypes` in `Info.plist.in`. The eacp app has neither, and it is not checked whether eacp exposes an open-URL (Apple event) callback | **open** | connect-to-server links on macOS. `--uri` on the command line (Windows/Linux) still works through `sys_main.c` | Add `CFBundleURLTypes` with `eacp_append_plist_xml`, and route eacp's open-URL event (if there is one, else file it) to `Sys_ParseProtocolUri` |
-| G21 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **open** | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`; a frame stepped elsewhere must skip drawing (the backend drops draws with no frame open). Or eacp could let an app begin a `Frame` on demand |
+| G21 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **workaround** (`phase5-int`) | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`. The fallback timer calls `View::stepWithoutFrame`, whose draws the backend drops (no frame open: no pass, no present, no readback); uploads still land. Run on Linux. Or eacp could let an app begin a `Frame` on demand |
 | G22 | **No device limits query** for the largest texture size (found in 5a) | **open** | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
+| G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** (`phase5-int`) | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
@@ -1105,6 +1146,10 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
     every backend (G21, with item 11)
 19. A device limits query: largest texture size, and at least the colour
     attachment and sample-count limits (G22)
+20. Linux `GPUView`: `setContinuous(false)` (or anything else that reassigns
+    `stampedTick`) from inside `update()` destroys the running
+    `DisplayLink::timedTick` closure, and the tick then calls `render()` through
+    it, a use-after-free (G24)
 
 ---
 
