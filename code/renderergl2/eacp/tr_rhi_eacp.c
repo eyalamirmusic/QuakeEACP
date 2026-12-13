@@ -953,8 +953,14 @@ static void EacpReserve( int numVertices, int numIndices )
 ** The draw's indices, rebased to the lowest vertex they reach, and the
 ** vertices from there to the highest, in qeacpVertex_t. Returns the vertex
 ** count, 0 if there is nothing (or nothing valid) to draw.
+**
+** lerp is the vertex-animation programs' u_VertexLerp: position and normal
+** are mixed toward attr_Position2 / attr_Normal2 by it, the arithmetic
+** USE_VERTEX_ANIMATION adds to the GLSL (0 for anything not animated,
+** which includes every 2D draw: lightall marks every entity's draw as
+** animated, the 2D entity's too).
 */
-static int EacpGather( const vao_t *vao, int numIndexes, int firstIndex, int indexSize )
+static int EacpGather( const vao_t *vao, int numIndexes, int firstIndex, int indexSize, float lerp )
 {
 	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
 	const eacpBuffer_t *ib = EacpBuffer( vao->indexesIBO );
@@ -1001,6 +1007,14 @@ static int EacpGather( const vao_t *vao, int numIndexes, int firstIndex, int ind
 		{
 			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_POSITION], vertex, v );
 			VectorCopy( v, out->xyz );
+
+			if ( lerp != 0.0f && enabled[ATTR_INDEX_POSITION2] )
+			{
+				EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_POSITION2], vertex, v );
+				out->xyz[0] += ( v[0] - out->xyz[0] ) * lerp;
+				out->xyz[1] += ( v[1] - out->xyz[1] ) * lerp;
+				out->xyz[2] += ( v[2] - out->xyz[2] ) * lerp;
+			}
 		}
 
 		if ( enabled[ATTR_INDEX_TEXCOORD] )
@@ -1024,6 +1038,14 @@ static int EacpGather( const vao_t *vao, int numIndexes, int firstIndex, int ind
 		{
 			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_NORMAL], vertex, v );
 			VectorCopy( v, out->normal );
+
+			if ( lerp != 0.0f && enabled[ATTR_INDEX_NORMAL2] )
+			{
+				EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_NORMAL2], vertex, v );
+				out->normal[0] += ( v[0] - out->normal[0] ) * lerp;
+				out->normal[1] += ( v[1] - out->normal[1] ) * lerp;
+				out->normal[2] += ( v[2] - out->normal[2] ) * lerp;
+			}
 		}
 	}
 
@@ -1054,6 +1076,7 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	eacpTexture_t *t;
 	qeacpDraw_t draw;
 	int numVertices, k;
+	float lerp = 0.0f;
 
 	if ( !sp || !eacp.vao || !sp->uniformBuffer )
 	{
@@ -1077,12 +1100,15 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 		{
 			const int defs = (int)( sp - tr.genericShader );
 
-			// positions the shader would have computed: not drawable as they are
-			if ( defs & ( GENERICDEF_USE_VERTEX_ANIMATION | GENERICDEF_USE_BONE_ANIMATION ) )
+			// skinning: the bone matrices are not in the cache (no bones, 5b)
+			if ( defs & GENERICDEF_USE_BONE_ANIMATION )
 			{
 				eacp.skippedDraws++;
 				return;
 			}
+
+			if ( defs & GENERICDEF_USE_VERTEX_ANIMATION )
+				lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
 
 			tcGenAndMod = ( defs & GENERICDEF_USE_TCGEN_AND_TCMOD ) != 0;
 		}
@@ -1094,13 +1120,17 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 			// CollapseStagesToGLSL makes every colormap stage of a shader
 			// script lightall (the console, the menu backgrounds), and
 			// lightall_fp's colour is then diffuse * var_Color. Lit and
-			// animated variants are the world's (5b).
-			if ( defs & ( LIGHTDEF_LIGHTTYPE_MASK | LIGHTDEF_ENTITY_VERTEX_ANIMATION
-				| LIGHTDEF_ENTITY_BONE_ANIMATION | LIGHTDEF_USE_PARALLAXMAP | LIGHTDEF_USE_SHADOWMAP ) )
+			// skinned variants are the world's and the models' (5b).
+			if ( defs & ( LIGHTDEF_LIGHTTYPE_MASK | LIGHTDEF_ENTITY_BONE_ANIMATION
+				| LIGHTDEF_USE_PARALLAXMAP | LIGHTDEF_USE_SHADOWMAP ) )
 			{
 				eacp.skippedDraws++;
 				return;
 			}
+
+			// every draw of an entity other than the world, the 2D one too
+			if ( defs & LIGHTDEF_ENTITY_VERTEX_ANIMATION )
+				lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
 
 			tcGenAndMod = ( defs & LIGHTDEF_USE_TCGEN_AND_TCMOD ) != 0;
 		}
@@ -1194,7 +1224,7 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	draw.offsetUnits = r_offsetUnits->value;
 	draw.colorMask = eacp.colorMask;
 
-	numVertices = EacpGather( eacp.vao, numIndexes, firstIndex, indexSize );
+	numVertices = EacpGather( eacp.vao, numIndexes, firstIndex, indexSize, lerp );
 
 	if ( !numVertices )
 		return;
