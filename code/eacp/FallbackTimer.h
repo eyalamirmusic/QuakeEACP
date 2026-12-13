@@ -33,8 +33,8 @@ public:
     explicit FallbackTimer(View& view);
     ~FallbackTimer();
 
-    // From the top of View::render: the display link is stepping the
-    // engine now.
+    // From the end of View::render: the display link is stepping the
+    // engine.
     static void renderCalled();
 
 private:

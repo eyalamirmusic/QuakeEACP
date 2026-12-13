@@ -87,8 +87,6 @@ void View::stepWithoutFrame()
 
 void View::render(GPU::Frame& frame)
 {
-    FallbackTimer::renderCalled();
-
 #if QEACP_RENDERER_GL2
     // renderergl2 draws into this frame for as long as the engine's frame runs
     Renderer::beginFrame(frame, sampleCount());
@@ -116,6 +114,10 @@ void View::render(GPU::Frame& frame)
 
     // An engine that quit in this frame is followed out by the next update():
     // Apps::quit from inside a render does not end the app's loop.
+
+    // Stamped at the end, so that a long frame (the engine's start, a map
+    // load) is not taken for a stopped display link.
+    FallbackTimer::renderCalled();
 }
 
 void View::quitIfEngineHas()
@@ -125,7 +127,12 @@ void View::quitIfEngineHas()
     if (!quitting && engineStarted && QEACP_QuitRequested())
     {
         quitting = true;
-        setContinuous(false);
+
+        // No setContinuous(false) here: this runs inside the display link's
+        // tick (update), and on Linux stopping the link replaces the very
+        // callback that is running, which then renders through a destroyed
+        // closure (G24). render() does nothing once quitting, and the app's
+        // loop ends at Apps::quit's async step anyway.
         Apps::quit(QEACP_ExitCode());
     }
 }
