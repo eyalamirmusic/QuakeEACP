@@ -303,26 +303,41 @@ noise and `tr_subs.c` carry over unchanged.
 
 ## 2. What we start from
 
-- **eacp** (`~/Code/eacp`, `develop` at `4c42f99e`):
+- **eacp** (`~/Code/eacp`, audited at `4c42f99e` = `origin/develop`; the local
+  `develop` branch lags it, so fetch before building):
   - The GPU module now has **Metal, D3D12, Vulkan (Linux) and WebGPU**. Linux is no
     longer the blocker it was for dhewm3 (§7 of the dhewm3 plan); see
     `Lib/eacp/GPU/README.md` "Linux".
-  - Everything renderergl2 needs exists on paper:
+  - What renderergl2 needs, with the audit's caveats:
     - pipeline state: per-pipeline depth compare and write, `depthBias`, cull and
       front face, blend equation (`BlendState`), `colorWriteMask`, stencil
     - viewport `near`/`far`, which covers the weapon depth-range hack
-    - render targets, MRT, MSAA targets, sampleable depth
+    - render targets, MSAA targets, sampleable depth. MRT exists only for
+      hand-written `ShaderSource` (the EDSL emits one output); gl2 doesn't need it.
     - `sampleCompare` with `ComparisonSamplerBinding` (shadow maps)
     - cube, array and cube-array textures, render into a level or slice
     - `Frame::generateMipmaps`
-    - formats: RGBA16F, RG11B10F, BC1/2/3/7
-    - samplers as bindings with anisotropy
+    - formats: RGBA16F, RG11B10F, BC1/2/3/4/5/6H/7, R8/RG8 render targets
+    - samplers as bindings with anisotropy, **but** in codegen a `SamplerBinding`
+      takes one of the 8 texture slots (`maxTextureSlots = 8`), and baked
+      `TextureSampling` has no anisotropy or mip-filter choice. `lightall` binds 7
+      bundles (G13).
     - occlusion queries, `Texture::read`
-    - `StreamingBuffers`, vertex layouts with multiple buffer slots and packed
-      int16/uint16 norm formats
+    - `StreamingBuffers`
+    - vertex layouts: multi-slot layouts and int16/uint16 norm formats exist at the
+      `VertexLayout` level. In the EDSL, per-vertex inputs are slot 0 only, extra
+      slots are per-instance only, there are no integer attributes, and
+      `UShort4Norm` etc. need a user packed type (`static constexpr vertexFormat`)
+      (G12).
     - `overrideConstant` (WGSL `override`, specialization constants)
     - build-time shader precompile (`EACP_SHADER_SET`) and the D3D12 pipeline-state
       cache and warm-up
+  - Backend holes:
+    - WebGPU: no occlusion queries, no `generateMipmaps`, no MSAA sampleable depth;
+      `Texture::read` works only under the JSPI pump (G14).
+    - D3D12: `generateMipmaps` doesn't do sRGB formats.
+  - Missing: **EDSL uniform arrays**. The README's `Array<T,N>` has no matching type.
+    Bones workaround: `Uniform<InputBuffer>` + `read4` ×4 per matrix (G11).
 - **dhewm3** (`~/Code/dhewm3`) is the worked example:
   - `neo/sys/eacp/` (App/View/Input/GLimp, ~7k lines including a 2.8k-line input
     table)
@@ -693,8 +708,11 @@ captures):
   `discard`. **Acceptance:** `r_hdr 0 r_postProcess 0` frames match GL perceptually
   on the whole demo.
 - **5c: fog, dlights, models.** `fogpass`, `dlight`/`ForwardDlight`, MD3 vertex
-  animation (two position streams), MDR/IQM bone animation (`MAX_GLSL_BONES` uniform
-  array), flares through an occlusion query instead of the depth readback.
+  animation (two position streams: the EDSL has per-vertex slot 0 only, so read the
+  second frame from an `InputBuffer` by `vertexId` or hand-write the `VertexLayout`,
+  G12), MDR/IQM bone animation (no EDSL uniform arrays: bones in a
+  `Uniform<InputBuffer>`, G11; bone indexes as `UByte4Norm` ×255, G12), flares through
+  an occlusion query instead of the depth readback (none on WebGPU, G14).
 - **5d: HDR pipeline.** `renderFbo` RGBA16F, MSAA + resolve, the depth prepass with
   `colorWriteMask::none`, `calclevels4x` auto-exposure, tonemap, gamma and overbright
   in the final blit, screenshots and `video` through `Texture::read`. **Acceptance:**
@@ -704,8 +722,9 @@ captures):
   G1).
 - **5f: SSAO, cubemaps, pshadows, post FX.** SSAO at quarter resolution with blurs.
   Cubemap capture into a cube render target with per-face passes and
-  `generateMipmaps`, used by `lightall` with box parallax. Pshadows, sun rays (an
-  occlusion query), bokeh and greyscale.
+  `generateMipmaps` (not sRGB on D3D12, not on WebGPU), used by `lightall` with box
+  parallax (watch the 8-slot texture+sampler budget, G13). Pshadows, sun rays (an
+  occlusion query; none on WebGPU, G14), bokeh and greyscale.
 - **5g: vanilla mode.** `r_vanilla 1` is a cvar preset on the same backend: no HDR,
   tonemap, normal/spec maps, prepass, SSAO or cubemaps, Q3 overbright and gamma in
   the final blit, and gl1's texture filtering. **Acceptance:** a perceptual match
@@ -786,40 +805,57 @@ The shared pieces are free C++ functions over EDSL handles, written once:
 (the specular model per gloss mode) and `parallaxOffset`.
 
 Latched-cvar defines go in a `RendererConfig` captured at `R_Init`, because a
-`vid_restart` rebuilds. Use `overrideConstant` only for values that change without a
-restart, to avoid recompiling (`r_parallaxMapOffset`, `r_deluxeSpecular`).
+`vid_restart` rebuilds. Values that change without a restart (`r_parallaxMapOffset`,
+`r_deluxeSpecular`) are **uniforms, not `overrideConstant`s**: on D3D12 every distinct
+override value set is a run-time FXC compile, and precompiled DXBC covers the defaults
+only (G15).
 
 The 75 uniforms become a per-family uniform struct, filled from the existing
 `uniformBuffer` cache.
 
 **Conventions to fix once, in the backend, not in callers:**
 
-- GL clip z is in [-1,1]; eacp's is [0,1]. Adjust the projection in
-  `GL_SetProjectionMatrix`.
-- GL render targets and texture coordinates have a bottom-left origin. `FBO_Blit` boxes,
-  `CopyTexSubImage` offsets and `glReadPixels` all assume it. Flip in the RHI.
-- GL's default front face is CCW in window space. eacp states the face convention in
-  clip space; mirror views flip cull (`GL_Cull`'s `isMirror`).
+- **Clip z** is [0,1] in eacp, [-1,1] in GL. Adjust the projection in
+  `GL_SetProjectionMatrix` (`Maths::Mat4` is right-handed with [0,1]; reversed-Z is
+  available).
+- **Clip y is up.** Framebuffer, viewport, scissor, `fragmentCoordinate`,
+  `Texture::read` row 0 and texture v=0 are all top-left on every backend.
+- **No flip** for uploaded images, or for `gl_FragCoord`-style lookups into eacp
+  targets.
+- **Flip** when sampling render targets with GL-derived coordinates: fullscreen-quad
+  texcoords, `FBO_Blit` boxes, `CopyTexSubImage` offsets, viewport/scissor y, and
+  `glReadPixels`-order readbacks. Do it in the RHI.
+- **Front face:** eacp's default (CCW in clip space, y up) already matches GL's.
+  Change it only if the backend y-flips the projection. The mirror cull flip
+  (`GL_Cull`'s `isMirror`) carries over.
 
 ---
 
 ## 5. Risks and expected eacp gaps
 
-Numbered `G#` so eacp issues can refer to them. Verify each against eacp `develop`
-before filing. Several dhewm3 gaps may already be closed.
+Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of eacp
+`origin/develop` @ `4c42f99e`.
 
-| # | Gap / risk | Where it bites | Workaround |
+| # | Gap / risk | Status @ `4c42f99e` | Where it bites | Workaround |
+| --- | --- | --- | --- | --- |
+| G1 | **Depth clamp** has no pipeline field | **open** on all backends (D3D12 hard-codes `DepthClipEnable=TRUE`) | sun shadow cascades (`VPF_DEPTHCLAMP`) | Clamp z in the `shadowfill` vertex shader / pancake to the near plane, or add `RenderPipelineDescriptor::depthClamp` (Metal `setDepthClipMode`, D3D12 `DepthClipEnable=FALSE`, Vulkan `depthClampEnable`) |
+| G2 | **Wireframe** (`GLS_POLYMODE_LINE`) | **open** (fill mode hard-coded; WebGPU has no polygon mode) | `r_showtris`, debug only | Cut, or line topology |
+| G3 | **RGTC/BC4/BC5** | **closed** (BC4/BC5 added) | `r_ext_compressed_textures` normal maps | — |
+| G4 | **Many small streaming uploads per frame.** Q3 flushes `tess` per shader change (thousands of draws). | **addressed** (`StreamingBuffers` on the D3D12 upload heap; dhewm3 gap 28 closed) | the VAO cache, 2D | Measure early on `win`. |
+| G5 | **D3D12 run-time HLSL compile** of hundreds of permutations | tooling exists (`EACP_SHADER_SET`, `D3D12PipelineCache`, `ShaderWarmUp`); override recompile cost remains (G15) | hitches on first sight of a shader | Precompile the default config, warm up at registration |
+| G6 | **Cube render target per-face pass** with mips, and cube sampling with LOD in `lightall` | **supported** (`ColorTarget` level/slice on a cube, per-face `generateMipmaps`, `sampleLevel` on `TextureCube`), except GPU mips on WebGPU (G14) | cubemaps | — |
+| G7 | Fragment-coordinate builtin (dhewm3 gap 27) | **closed** (top-left, pixel centres at .5, all backends) | SSAO, shadowmask (screen-space lookups) | — |
+| G8 | Modifier keys, mouse buttons 4/5, wheel | **partial**: Windows/Linux view callbacks deliver modifier keys, macOS doesn't (dhewm3 gap 9); `MouseButton {Left,Right,Middle,Other}`, so no `MOUSE4/5` (gap 15); wheel is on view callbacks but `GameInput` has no scroll event (gap 31); `backendOwnsKeys/Mouse` are private (gap 30) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Wheel from view callbacks; file the rest |
+| G9 | Text input / IME vs positional keys | **partial**: `KeyEvent::characters` works for `SE_CHAR`; no desktop IME/composition | console typing, `SE_CHAR` | `KeyEvent::characters`, as dhewm3 did |
+| G10 | Display-link continuous mode pauses | **open, broader**: on macOS it also stops when the window is minimised, ordered out or fully covered, with no opt-out (dhewm3 gap 13) | gate captures, listen servers, net and sound stall | Don't drive `Com_Frame` solely from `GPUView::update`; `caffeinate`/`SetThreadExecutionState` during captures |
+| G11 | **EDSL uniform arrays** | **open** (README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | `Uniform<InputBuffer>` + `read4` ×4 per matrix |
+| G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **open** (per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | `InputBuffer` indexed by `vertexId`, or a hand-written `VertexLayout`; `UByte4Norm` ×255 for indexes |
+| G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **open** | `lightall` (7 bundles) | Share samplers across textures; fixed sampling per family |
+| G14 | **WebGPU**: no occlusion queries, no GPU mip generation | **open** | flares, sun rays, cubemap mips on the web | CPU mips / skip on web |
+| G15 | **D3D12 override-constant recompile**: each distinct override value set is a run-time FXC compile; precompiled DXBC covers defaults only | **open** | any `overrideConstant` changed at run time | Uniforms instead (§4) |
+
+| # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
-| G1 | **Depth clamp** has no pipeline field (none found in `GPU/README.md`) | sun shadow cascades (`VPF_DEPTHCLAMP`) | Clamp z in the `shadowfill` vertex shader / pancake to the near plane, or add `RenderPipelineDescriptor::depthClamp` (Metal `setDepthClipMode`, D3D12 `DepthClipEnable=FALSE`, Vulkan `depthClampEnable`) |
-| G2 | **Wireframe** (`GLS_POLYMODE_LINE`) | `r_showtris`, debug only | Cut, or line topology |
-| G3 | **RGTC/BC4/BC5** not in the format list (BC1/2/3/7 only) | `r_ext_compressed_textures` normal maps | Decompress on load, or add BC4/BC5 |
-| G4 | **Many small streaming uploads per frame.** Q3 flushes `tess` per shader change (thousands of draws). | the VAO cache, 2D | `StreamingBuffers` arena (dhewm3 step 8/12 fixed D3D12 upload heaps). Measure early on `win`. |
-| G5 | **D3D12 run-time HLSL compile** of hundreds of permutations | hitches on first sight of a shader | `EACP_SHADER_SET` precompile of the default config, warm-up at registration, pipeline-state cache |
-| G6 | eacp's **cube render target per-face pass** with mip generation, and sampling a cube in `lightall` with LOD | cubemaps | `ColorTarget::slice` + `generateMipmaps`. Verify the cube LOD sampling path in the EDSL. |
-| G7 | Fragment-coordinate builtin (dhewm3 gap 27) | SSAO, shadowmask (screen-space lookups) | `fragmentCoordinate()` now exists. Verify its y origin on all backends. |
-| G8 | Modifier keys as key events (dhewm3 gap 9), mouse buttons 4/5, wheel on `GameInput` (gaps 15, 31) | `K_SHIFT`/`K_CTRL`/`K_ALT` binds, `MOUSE4/5`, `MWHEEL` | Check status, then file |
-| G9 | Text input / IME vs positional keys | console typing, `SE_CHAR` | eacp character events, as dhewm3 did |
-| G10 | Display-link continuous mode stops when the display sleeps (dhewm3 gap 13) | gate captures, dedicated listen servers | `caffeinate`/`SetThreadExecutionState` during captures |
 | R1 | **C/C++ boundary**: ioq3 is C99 and headers lack `extern "C"` | everything in `code/eacp/` | the narrow bridge header (Phase 0 item 7) |
 | R2 | **Renderer as DLL** duplicates eacp statics | `USE_RENDERER_DLOPEN` | Static link for the eacp exe (Phase 0 item 4) |
 | R3 | **Global LTO + universal macOS arch** applied to eacp | build time, link failures | Scope them (Phase 0 item 5) |
@@ -831,6 +867,22 @@ before filing. Several dhewm3 gaps may already be closed.
 | R6 | **Showcase content**: retail/OA lack normal/spec/parallax maps and `q3gl2_sun` | demonstrating the port | `r_genNormalMaps`, `r_forceSun`, an HD/PBR pack (open question) |
 | R7 | Cross-backend comparisons cannot be hashes | the gate | Perceptual metric with per-profile thresholds (dhewm3 used max/mean diff) |
 | R8 | Occlusion-query latency and auto-exposure history | gate determinism | Pin them in the gate profile (Phase 1) |
+
+**Proposed eacp issues** (not filed yet):
+
+1. `RenderPipelineDescriptor::depthClamp` (G1)
+2. `fillMode`/wireframe (G2, low)
+3. EDSL uniform arrays (G11)
+4. EDSL per-vertex extra slots + integer attributes (G12)
+5. Samplers sharing the texture slot budget / baked sampling options (G13)
+6. `GameInput` `MouseScroll` (gap 31)
+7. `MouseButton` X1/X2 (gap 15)
+8. macOS modifier keys via `flagsChanged` (gap 9)
+9. Public `backendOwnsKeys/Mouse` (gap 30)
+10. Desktop IME (G9)
+11. `GPUView` continuous mode that doesn't pause when occluded (G10)
+12. WebGPU occlusion queries (G14)
+13. README fixes: `Array<T,N>`, and the cube-array contradiction
 
 ---
 
