@@ -47,14 +47,60 @@ typedef struct {
 	float	st1[2];		/* attr_TexCoord1 (lightmap) */
 	float	color[4];	/* attr_Color, 0..1 */
 	float	normal[3];	/* attr_Normal */
+	float	tangent[4];	/* attr_Tangent, w the bitangent's sign */
+	float	lightdir[3];	/* attr_LightDirection */
 } qeacpVertex_t;
 
 /* Programs the backend can draw with; anything else is skipped. */
 enum {
-	QEACP_PROGRAM_GENERIC,		/* tr.genericShader[] (no deforms, fog, rgbagen) */
+	QEACP_PROGRAM_GENERIC,		/* tr.genericShader[], and unlit tr.lightallShader[] */
 	QEACP_PROGRAM_TEXTURECOLOR,	/* tr.textureColorShader */
+	QEACP_PROGRAM_LIGHTALL,		/* lit tr.lightallShader[]: lightmap, vector, vertex */
+	QEACP_PROGRAM_FOGPASS,		/* tr.fogShader[] */
+	QEACP_PROGRAM_DLIGHT,		/* tr.dlightShader[] */
 	QEACP_PROGRAM_COUNT
 };
+
+/*
+Each program's permutations: what the GLSL decides with #ifdefs, the EDSL
+program decides with a C++ if while define() records the graph (plan.md
+section 4), so each set of bits is a program of its own. Values that change
+from draw to draw are uniforms instead.
+*/
+
+/* generic */
+#define QEACP_GENERIC_DEFORM		0x0001	/* USE_DEFORM_VERTEXES */
+#define QEACP_GENERIC_RGBAGEN		0x0002	/* USE_RGBAGEN */
+#define QEACP_GENERIC_FOG			0x0004	/* USE_FOG */
+
+/* lightall: the light type is LIGHTDEF_LIGHTTYPE_MASK's, the rest is what
+   GLSL_InitGPUShaders turns latched cvars into */
+#define QEACP_LIGHTALL_LIGHTMAP		0x0001	/* USE_LIGHTMAP */
+#define QEACP_LIGHTALL_VECTOR		0x0002	/* USE_LIGHT_VECTOR */
+#define QEACP_LIGHTALL_VERTEX		0x0003	/* USE_LIGHT_VERTEX */
+#define QEACP_LIGHTALL_LIGHT_MASK	0x0003
+#define QEACP_LIGHTALL_MODELMATRIX	0x0004	/* USE_MODELMATRIX (any entity but the world) */
+#define QEACP_LIGHTALL_FASTLIGHT	0x0008	/* USE_FAST_LIGHT: no normal nor specular mapping */
+#define QEACP_LIGHTALL_NORMALMAP	0x0010	/* USE_NORMALMAP */
+#define QEACP_LIGHTALL_SPECULARMAP	0x0020	/* USE_SPECULARMAP */
+#define QEACP_LIGHTALL_DELUXEMAP	0x0040	/* USE_DELUXEMAP */
+#define QEACP_LIGHTALL_DELUXESPEC	0x0080	/* r_deluxeSpecular > 0 (its value is a uniform) */
+#define QEACP_LIGHTALL_PBR			0x0100	/* USE_PBR */
+#define QEACP_LIGHTALL_GLOSS_SHIFT	9		/* GLOSS_IS_*: r_glossType 0..3 */
+#define QEACP_LIGHTALL_GLOSS_MASK	0x0600
+
+/* fogpass and dlight */
+#define QEACP_FOG_DEFORM			0x0001
+#define QEACP_DLIGHT_DEFORM			0x0001
+
+/* u_DeformGen's values (tr_local.h's deformGen_t, checked in the C half) */
+#define QEACP_DGEN_NONE				0
+#define QEACP_DGEN_WAVE_SIN			1
+#define QEACP_DGEN_WAVE_SQUARE		2
+#define QEACP_DGEN_WAVE_TRIANGLE	3
+#define QEACP_DGEN_WAVE_SAWTOOTH	4
+#define QEACP_DGEN_WAVE_INVERSE_SAWTOOTH	5
+#define QEACP_DGEN_BULGE			7
 
 /* Sampling, baked into the program variant (eacp gap G13: samplers are
    static on D3D12). Two bits: filter and address mode. */
@@ -69,19 +115,42 @@ enum {
 	QEACP_CULL_BACK
 };
 
+/* The texture units a draw reads, tr_local.h's TB_* that these programs
+   sample. */
+enum {
+	QEACP_TEXTURE_DIFFUSE,		/* TB_DIFFUSEMAP / TB_COLORMAP */
+	QEACP_TEXTURE_LIGHTMAP,		/* TB_LIGHTMAP */
+	QEACP_TEXTURE_NORMAL,		/* TB_NORMALMAP */
+	QEACP_TEXTURE_DELUXE,		/* TB_DELUXEMAP */
+	QEACP_TEXTURE_SPECULAR,		/* TB_SPECULARMAP */
+	QEACP_TEXTURE_COUNT
+};
+
 /*
 One indexed draw, complete: the C half has resolved the program, its uniform
-cache, the bound texture and the GL state into this, so the C++ half needs
+cache, the bound textures and the GL state into this, so the C++ half needs
 nothing else.
 
 stateBits are the GLS_* bits as tr_local.h defines them, ATEST excluded (the
 alpha test is alphaTest below). They are read by the C++ half through the
 QEACP_GLS_* copies further down, checked against tr_local.h in the C half.
+
+The uniforms are the union of what every program reads, in the GLSL's terms;
+each program takes its own.
+
+Geometry is one of two kinds:
+  - static (geometry != 0): a vao whose buffers were put on the GPU once
+    (QEacpR_GeometryDefine), drawn by its own indices from firstIndex;
+  - streamed (geometry == 0): vertices and rebased 32-bit indices gathered for
+    this draw, written to the frame's streaming buffers - or, with
+    reuseStream, the ones the previous streamed draw wrote (the stages of one
+    tess flush all draw the same geometry).
 */
 typedef struct {
 	int				program;		/* QEACP_PROGRAM_* */
-	int				sampling;		/* QEACP_SAMPLING_* bits for texture 0 */
-	unsigned int	texture;		/* RHI texture handle on TB_DIFFUSEMAP, 0 for none */
+	int				variant;		/* the program's QEACP_<PROGRAM>_* bits */
+	int				sampling;		/* QEACP_SAMPLING_* bits of the diffuse texture */
+	unsigned int	textures[QEACP_TEXTURE_COUNT];	/* RHI texture handles, 0 for none */
 
 	uint32_t		stateBits;		/* GLS_* less GLS_ATEST_BITS */
 	int				cull;			/* QEACP_CULL_* */
@@ -91,8 +160,8 @@ typedef struct {
 	int				colorMask;		/* bit 0 red .. bit 3 alpha */
 
 	float			mvp[16];		/* column-major, clip z already in [0, 1] */
+	float			modelMatrix[16];
 
-	/* generic */
 	float			baseColor[4];
 	float			vertColor[4];
 	float			texMatrix[8][4];	/* u_DiffuseTexMatrix0..7, identity when unused */
@@ -100,15 +169,39 @@ typedef struct {
 	float			tcGenVector0[4];
 	float			tcGenVector1[4];
 	float			localViewOrigin[4];
+	float			viewOrigin[4];
 	float			alphaTest[4];	/* discard when alpha * x + y < 0 */
 
-	/* texturecolor */
-	float			color[4];
+	float			deform[4];		/* u_DeformGen, u_Time, spread (u_DeformParams[4]), u_FogEyeT */
+	float			deformParams[4];	/* u_DeformParams[0..3]: base, amplitude, phase, frequency */
 
-	const qeacpVertex_t	*vertices;
+	float			rgbaGen[4];		/* 1/0: x CGEN_LIGHTING_DIFFUSE, y AGEN_LIGHTING_SPECULAR, z AGEN_PORTAL; w u_PortalRange */
+	float			ambientLight[4];
+	float			directedLight[4];
+	float			modelLightDir[4];
+
+	float			fogDistance[4];
+	float			fogDepth[4];
+	float			fogColorMask[4];
+
+	float			color[4];		/* u_Color: texturecolor, fogpass, dlight */
+	float			dlightInfo[4];
+
+	float			lightOrigin[4];
+	float			lightInfo[4];	/* u_LightRadius, r_deluxeSpecular */
+	float			normalScale[4];
+	float			specularScale[4];
+	float			enableTextures[4];
+
+	unsigned int		geometry;	/* static geometry id, 0 to stream */
+	int					firstIndex;	/* static: the first of the vao's indices */
+	int					indexSize;	/* static: 2 or 4 */
+
+	const qeacpVertex_t	*vertices;	/* streamed */
 	int					numVertices;
 	const uint32_t		*indices;
-	int					numIndices;
+	int					numIndices;	/* both kinds */
+	int					reuseStream;
 } qeacpDraw_t;
 
 /* GLS_* bits, as the C++ half reads stateBits. tr_rhi_eacp.c checks each
@@ -170,6 +263,21 @@ void	QEacpR_Clear( int color, int depth, const float rgba[4], float depthValue )
 
 void	QEacpR_Draw( const qeacpDraw_t *draw );
 
+/*
+-----------------------------------------------------------------------------
+Static geometry: a vao's vertices (in qeacpVertex_t) and its index buffer as
+the engine wrote it (indexBytes of 16-bit glIndex_t), on the GPU once. Define
+again to replace (the previous buffers live on until the frames that read
+them are done: eacp keeps a replaced buffer alive for its encoder).
+-----------------------------------------------------------------------------
+*/
+void	QEacpR_GeometryDefine( unsigned int id, const qeacpVertex_t *vertices, int numVertices, const void *indices, int indexBytes );
+void	QEacpR_GeometryDelete( unsigned int id );
+
+/* Changes whenever streamed ranges stop being valid (each view frame), so the
+   C half knows when reuseStream may not be asked for. */
+unsigned int	QEacpR_StreamSerial( void );
+
 /* RHI_Finish / the end of an engine frame: close the pass and submit what was
    recorded so far. Presenting is the view's, at the end of its render. */
 void	QEacpR_Submit( void );
@@ -179,8 +287,9 @@ void	QEacpR_Submit( void );
    is nothing to read (no frame, no target). Blocks on the GPU. */
 int		QEacpR_ReadPixels( int x, int y, int width, int height, void *rgba );
 
-/* Counters for r_speeds-like diagnostics: draws and pipelines built. */
-void	QEacpR_GetStats( int *draws, int *pipelines );
+/* Counters for r_speeds-like diagnostics: draws, pipelines and program
+   variants built, static geometry bytes on the GPU. */
+void	QEacpR_GetStats( int *draws, int *pipelines, int *programs, int *staticKiB );
 
 /* The C half's end of an engine frame (tr_rhi_eacp.c, for GLimp_EndFrame):
    counts down r_eacpLogDraws. */

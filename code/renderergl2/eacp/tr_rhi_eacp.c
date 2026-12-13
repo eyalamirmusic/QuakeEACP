@@ -63,6 +63,24 @@ QEACP_CHECK( depthtest, QEACP_GLS_DEPTHTEST_DISABLE == GLS_DEPTHTEST_DISABLE );
 QEACP_CHECK( depthequal, QEACP_GLS_DEPTHFUNC_EQUAL == GLS_DEPTHFUNC_EQUAL );
 QEACP_CHECK( depthgreater, QEACP_GLS_DEPTHFUNC_GREATER == GLS_DEPTHFUNC_GREATER );
 
+// ... and so must its copies of the deform and light types and the TMUs
+QEACP_CHECK( dgennone, QEACP_DGEN_NONE == DGEN_NONE );
+QEACP_CHECK( dgensin, QEACP_DGEN_WAVE_SIN == DGEN_WAVE_SIN );
+QEACP_CHECK( dgensquare, QEACP_DGEN_WAVE_SQUARE == DGEN_WAVE_SQUARE );
+QEACP_CHECK( dgentriangle, QEACP_DGEN_WAVE_TRIANGLE == DGEN_WAVE_TRIANGLE );
+QEACP_CHECK( dgensawtooth, QEACP_DGEN_WAVE_SAWTOOTH == DGEN_WAVE_SAWTOOTH );
+QEACP_CHECK( dgeninverse, QEACP_DGEN_WAVE_INVERSE_SAWTOOTH == DGEN_WAVE_INVERSE_SAWTOOTH );
+QEACP_CHECK( dgenbulge, QEACP_DGEN_BULGE == DGEN_BULGE );
+QEACP_CHECK( lightmap, QEACP_LIGHTALL_LIGHTMAP == LIGHTDEF_USE_LIGHTMAP );
+QEACP_CHECK( lightvector, QEACP_LIGHTALL_VECTOR == LIGHTDEF_USE_LIGHT_VECTOR );
+QEACP_CHECK( lightvertex, QEACP_LIGHTALL_VERTEX == LIGHTDEF_USE_LIGHT_VERTEX );
+QEACP_CHECK( lightmask, QEACP_LIGHTALL_LIGHT_MASK == LIGHTDEF_LIGHTTYPE_MASK );
+QEACP_CHECK( tbdiffuse, QEACP_TEXTURE_DIFFUSE == TB_DIFFUSEMAP );
+QEACP_CHECK( tblightmap, QEACP_TEXTURE_LIGHTMAP == TB_LIGHTMAP );
+QEACP_CHECK( tbnormal, QEACP_TEXTURE_NORMAL == TB_NORMALMAP );
+QEACP_CHECK( tbdeluxe, QEACP_TEXTURE_DELUXE == TB_DELUXEMAP );
+QEACP_CHECK( tbspecular, QEACP_TEXTURE_SPECULAR == TB_SPECULARMAP );
+
 /*
 ====================================================================
 
@@ -90,7 +108,32 @@ typedef struct {
 typedef struct {
 	byte		*data;
 	int			size;
+	vaoUsage_t	usage;
+	unsigned	generation;		// bumped by every write, so a GPU copy knows it is stale
 } eacpBuffer_t;
+
+// A static vao's GPU copy (QEacpR_GeometryDefine), by its vertex buffer slot:
+// what it was made from, to tell when it has to be made again.
+typedef struct {
+	qboolean		defined;
+	unsigned		vertexGeneration;
+	unsigned		indexGeneration;
+	vaoAttrib_t		attribs[ATTR_INDEX_COUNT];
+} eacpStaticVao_t;
+
+// The streamed draw the next one may reuse (the stages of one tess flush)
+typedef struct {
+	const vao_t		*vao;
+	unsigned		vertexGeneration;
+	unsigned		indexGeneration;
+	uint32_t		attribsEnabled;
+	int				firstIndex;
+	int				numIndexes;
+	int				indexSize;
+	float			lerp;
+	unsigned		serial;
+	int				numVertices;
+} eacpStreamed_t;
 
 static struct {
 	eacpTexture_t	textures[QEACP_MAX_TEXTURES];
@@ -98,6 +141,8 @@ static struct {
 
 	eacpBuffer_t	buffers[QEACP_MAX_BUFFERS];
 	int				bufferHint;
+	eacpStaticVao_t	staticVaos[QEACP_MAX_BUFFERS];
+	eacpStreamed_t	streamed;
 	GLuint			boundBuffer[2];		// RHI_BUFFER_VERTEX / RHI_BUFFER_INDEX
 	vao_t			*vao;
 
@@ -121,7 +166,11 @@ static struct {
 	int				maxPixels;
 
 	int				skippedDraws;
+	int				staticDraws;
+	int				streamedDraws;
+	int				reusedDraws;
 	cvar_t			*logDraws;			// r_eacpLogDraws: frames left to log every draw of
+	cvar_t			*useStaticVaos;		// r_eacpStaticVaos: static vaos on the GPU once (default 1)
 	qboolean		warnedCompressed;
 	qboolean		warnedCube;
 } eacp;
@@ -167,6 +216,13 @@ void RHI_InitCapabilities( void )
 
 	eacp.logDraws = ri.Cvar_Get( "r_eacpLogDraws", "0", CVAR_TEMP );
 	ri.Cvar_SetDescription( eacp.logDraws, "Log every draw of the next N frames to the console (eacp backend)" );
+
+	// the backend has just been (re)started: no GPU copies, nothing streamed
+	Com_Memset( eacp.staticVaos, 0, sizeof( eacp.staticVaos ) );
+	Com_Memset( &eacp.streamed, 0, sizeof( eacp.streamed ) );
+
+	eacp.useStaticVaos = ri.Cvar_Get( "r_eacpStaticVaos", "1", CVAR_TEMP );
+	ri.Cvar_SetDescription( eacp.useStaticVaos, "Keep static vaos (models) on the GPU rather than streaming them per draw (eacp backend)" );
 }
 
 // GLimp_EndFrame: one frame fewer to log
@@ -233,11 +289,14 @@ qboolean RHI_HasCompiledVertexArrays( void )
 
 void RHI_PrintMemInfo( void )
 {
-	int draws, pipelines;
+	int draws, pipelines, programs, staticKiB;
 
-	QEacpR_GetStats( &draws, &pipelines );
-	ri.Printf( PRINT_ALL, "eacp: %d draws, %d pipelines built, %d draws skipped (unsupported program)\n",
-		draws, pipelines, eacp.skippedDraws );
+	QEacpR_GetStats( &draws, &pipelines, &programs, &staticKiB );
+	ri.Printf( PRINT_ALL, "eacp: %d draws (%d static, %d streamed, %d reusing the previous stream), "
+		"%d draws skipped (unsupported program)\n",
+		draws, eacp.staticDraws, eacp.streamedDraws, eacp.reusedDraws, eacp.skippedDraws );
+	ri.Printf( PRINT_ALL, "eacp: %d program variants, %d pipelines built, %d KiB of static geometry\n",
+		programs, pipelines, staticKiB );
 }
 
 /*
@@ -694,7 +753,7 @@ megabytes). The draw reads them through the vao's attribute layout.
 ====================================================================
 */
 
-static GLuint EacpBufferCreate( const void *data, int size )
+static GLuint EacpBufferCreate( const void *data, int size, vaoUsage_t usage )
 {
 	int i;
 
@@ -706,6 +765,8 @@ static GLuint EacpBufferCreate( const void *data, int size )
 		if ( !b->data )
 		{
 			b->size = size > 0 ? size : 1;
+			b->usage = usage;
+			b->generation++;
 			b->data = calloc( 1, b->size );
 
 			if ( !b->data )
@@ -740,6 +801,13 @@ static void EacpBufferDelete( GLuint buffer )
 		free( b->data );
 		b->data = NULL;
 		b->size = 0;
+		b->generation++;
+	}
+
+	if ( buffer < QEACP_MAX_BUFFERS && eacp.staticVaos[buffer].defined )
+	{
+		QEacpR_GeometryDelete( buffer );
+		eacp.staticVaos[buffer].defined = qfalse;
 	}
 
 	if ( eacp.boundBuffer[RHI_BUFFER_VERTEX] == buffer )
@@ -752,8 +820,8 @@ static void EacpBufferDelete( GLuint buffer )
 void RHI_CreateVao( vao_t *vao, const void *vertexes, int vertexesSize,
 	const void *indexes, int indexesSize, vaoUsage_t usage )
 {
-	vao->vertexesVBO = EacpBufferCreate( vertexes, vertexesSize );
-	vao->indexesIBO = EacpBufferCreate( indexes, indexesSize );
+	vao->vertexesVBO = EacpBufferCreate( vertexes, vertexesSize, usage );
+	vao->indexesIBO = EacpBufferCreate( indexes, indexesSize, usage );
 	vao->vao = vao->vertexesVBO;
 
 	// creating a vao binds it, as glBindVertexArray/glBindBuffer do in GL's
@@ -842,6 +910,9 @@ void RHI_OrphanBuffer( int type, int size )
 		b->data = data;
 		b->size = size;
 	}
+
+	if ( b )
+		b->generation++;
 }
 
 void RHI_UpdateBuffer( int type, int offset, int size, const void *data )
@@ -857,6 +928,7 @@ void RHI_UpdateBuffer( int type, int offset, int size, const void *data )
 		return;
 
 	Com_Memcpy( b->data + offset, data, size );
+	b->generation++;
 }
 
 /*
@@ -868,13 +940,15 @@ void RHI_UpdateBuffer( int type, int offset, int size, const void *data )
 static void EacpReadAttrib( const eacpBuffer_t *b, const vaoAttrib_t *a, int vertex, float out[4] )
 {
 	const int offset = a->offset + vertex * a->stride;
+	const int componentBytes = ( a->type == GL_FLOAT ) ? 4
+		: ( a->type == GL_SHORT || a->type == GL_UNSIGNED_SHORT ) ? 2 : 1;
 	const byte *p;
 	int k;
 
 	out[0] = out[1] = out[2] = 0.0f;
 	out[3] = 1.0f;
 
-	if ( offset < 0 || offset + a->count * 4 > b->size )
+	if ( offset < 0 || offset + a->count * componentBytes > b->size )
 		return;
 
 	p = b->data + offset;
@@ -948,60 +1022,31 @@ static void EacpReserve( int numVertices, int numIndices )
 }
 
 /*
-** EacpGather
+** EacpConvertVertices
 **
-** The draw's indices, rebased to the lowest vertex they reach, and the
-** vertices from there to the highest, in qeacpVertex_t. Returns the vertex
-** count, 0 if there is nothing (or nothing valid) to draw.
-**
-** lerp is the vertex-animation programs' u_VertexLerp: position and normal
-** are mixed toward attr_Position2 / attr_Normal2 by it, the arithmetic
-** USE_VERTEX_ANIMATION adds to the GLSL (0 for anything not animated,
-** which includes every 2D draw: lightall marks every entity's draw as
-** animated, the 2D entity's too).
+** count of the vao's vertices from first, in qeacpVertex_t, read the way the
+** GL vertex puller reads the vao's attributes; a disabled attribute is GL's
+** current value, (0, 0, 0, 1). lerp mixes position and normal toward the
+** second stream (USE_VERTEX_ANIMATION's arithmetic).
 */
-static int EacpGather( const vao_t *vao, int numIndexes, int firstIndex, int indexSize, float lerp )
+static void EacpConvertVertices( const vao_t *vao, const eacpBuffer_t *vb, int first, int count, float lerp,
+	qeacpVertex_t *vertices )
 {
-	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
-	const eacpBuffer_t *ib = EacpBuffer( vao->indexesIBO );
-	uint32_t minIndex = 0xffffffffu, maxIndex = 0;
-	int i, numVertices;
-	float v[4];
 	qboolean enabled[ATTR_INDEX_COUNT];
-
-	if ( !vb || !ib || numIndexes <= 0 || firstIndex < 0
-		|| ( firstIndex + numIndexes ) * indexSize > ib->size )
-		return 0;
-
-	EacpReserve( 0, numIndexes );
-
-	for ( i = 0; i < numIndexes; i++ )
-	{
-		const byte *p = ib->data + ( firstIndex + i ) * indexSize;
-		uint32_t index = indexSize == 2 ? *(const unsigned short *)p : *(const uint32_t *)p;
-
-		eacp.indices[i] = index;
-		minIndex = MIN( minIndex, index );
-		maxIndex = MAX( maxIndex, index );
-	}
-
-	numVertices = (int)( maxIndex - minIndex ) + 1;
-
-	EacpReserve( numVertices, 0 );
-
-	for ( i = 0; i < numIndexes; i++ )
-		eacp.indices[i] -= minIndex;
+	float v[4];
+	int i;
 
 	for ( i = 0; i < ATTR_INDEX_COUNT; i++ )
 		enabled[i] = EacpAttribEnabled( vao, i );
 
-	for ( i = 0; i < numVertices; i++ )
+	for ( i = 0; i < count; i++ )
 	{
-		qeacpVertex_t *out = &eacp.vertices[i];
-		const int vertex = (int)minIndex + i;
+		qeacpVertex_t *out = &vertices[i];
+		const int vertex = first + i;
 
 		Com_Memset( out, 0, sizeof( *out ) );
 		out->color[3] = 1.0f;
+		out->tangent[3] = 1.0f;
 
 		if ( enabled[ATTR_INDEX_POSITION] )
 		{
@@ -1047,9 +1092,117 @@ static int EacpGather( const vao_t *vao, int numIndexes, int firstIndex, int ind
 				out->normal[2] += ( v[2] - out->normal[2] ) * lerp;
 			}
 		}
+
+		if ( enabled[ATTR_INDEX_TANGENT] )
+			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_TANGENT], vertex, out->tangent );
+
+		if ( enabled[ATTR_INDEX_LIGHTDIRECTION] )
+		{
+			EacpReadAttrib( vb, &vao->attribs[ATTR_INDEX_LIGHTDIRECTION], vertex, v );
+			VectorCopy( v, out->lightdir );
+		}
+	}
+}
+
+/*
+** EacpGather
+**
+** The draw's indices, rebased to the lowest vertex they reach, and the
+** vertices from there to the highest, in qeacpVertex_t. Returns the vertex
+** count, 0 if there is nothing (or nothing valid) to draw.
+**
+** lerp is the vertex-animation programs' u_VertexLerp: position and normal
+** are mixed toward attr_Position2 / attr_Normal2 by it, the arithmetic
+** USE_VERTEX_ANIMATION adds to the GLSL (0 for anything not animated,
+** which includes every 2D draw: lightall marks every entity's draw as
+** animated, the 2D entity's too).
+*/
+static int EacpGather( const vao_t *vao, int numIndexes, int firstIndex, int indexSize, float lerp )
+{
+	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
+	const eacpBuffer_t *ib = EacpBuffer( vao->indexesIBO );
+	uint32_t minIndex = 0xffffffffu, maxIndex = 0;
+	int i, numVertices;
+
+	if ( !vb || !ib || numIndexes <= 0 || firstIndex < 0
+		|| ( firstIndex + numIndexes ) * indexSize > ib->size )
+		return 0;
+
+	EacpReserve( 0, numIndexes );
+
+	for ( i = 0; i < numIndexes; i++ )
+	{
+		const byte *p = ib->data + ( firstIndex + i ) * indexSize;
+		uint32_t index = indexSize == 2 ? *(const unsigned short *)p : *(const uint32_t *)p;
+
+		eacp.indices[i] = index;
+		minIndex = MIN( minIndex, index );
+		maxIndex = MAX( maxIndex, index );
 	}
 
+	numVertices = (int)( maxIndex - minIndex ) + 1;
+
+	EacpReserve( numVertices, 0 );
+
+	for ( i = 0; i < numIndexes; i++ )
+		eacp.indices[i] -= minIndex;
+
+	EacpConvertVertices( vao, vb, (int)minIndex, numVertices, lerp, eacp.vertices );
+
 	return numVertices;
+}
+
+/*
+** EacpStaticVao
+**
+** A static vao's GPU copy, made (again) when it is missing or stale: its
+** buffers were written since, or its attribute layout changed. Every vertex
+** its index buffer reaches is converted once; the index buffer goes as it
+** is. Returns the geometry id for the draw, 0 to stream instead.
+*/
+static unsigned int EacpStaticVao( const vao_t *vao, float lerp )
+{
+	const unsigned int id = vao->vertexesVBO;
+	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
+	const eacpBuffer_t *ib = EacpBuffer( vao->indexesIBO );
+	eacpStaticVao_t *s;
+	uint32_t maxIndex = 0;
+	int i, numIndexes, numVertices;
+
+	if ( !eacp.useStaticVaos->integer || !vb || !ib || vb->usage != VAO_USAGE_STATIC || id >= QEACP_MAX_BUFFERS )
+		return 0;
+
+	// a lerp between two frames' streams is the CPU's (no GPU vertex animation yet)
+	if ( lerp != 0.0f )
+		return 0;
+
+	s = &eacp.staticVaos[id];
+
+	if ( s->defined && s->vertexGeneration == vb->generation && s->indexGeneration == ib->generation
+		&& !memcmp( s->attribs, vao->attribs, sizeof( s->attribs ) ) )
+		return id;
+
+	numIndexes = ib->size / (int)sizeof( glIndex_t );
+
+	for ( i = 0; i < numIndexes; i++ )
+		maxIndex = MAX( maxIndex, ( (const glIndex_t *)ib->data )[i] );
+
+	numVertices = numIndexes ? (int)maxIndex + 1 : 0;
+
+	if ( !numVertices )
+		return 0;
+
+	EacpReserve( numVertices, 0 );
+	EacpConvertVertices( vao, vb, 0, numVertices, 0.0f, eacp.vertices );
+
+	QEacpR_GeometryDefine( id, eacp.vertices, numVertices, ib->data, numIndexes * (int)sizeof( glIndex_t ) );
+
+	s->defined = qtrue;
+	s->vertexGeneration = vb->generation;
+	s->indexGeneration = ib->generation;
+	Com_Memcpy( s->attribs, vao->attribs, sizeof( s->attribs ) );
+
+	return id;
 }
 
 static const float *EacpUniform( const shaderProgram_t *sp, int uniform )
@@ -1070,12 +1223,363 @@ static void EacpCopy4( float out[4], const float *in, int count, float w )
 		out[k] = k < count ? in[k] : ( k == 3 ? w : 0.0f );
 }
 
+/*
+** EacpAlphaTest
+**
+** u_AlphaTest as one linear test: the fragment is discarded when
+** alpha * x + y < 0
+*/
+static void EacpAlphaTest( const shaderProgram_t *sp, float out[4] )
+{
+	switch ( EacpUniformInt( sp, UNIFORM_ALPHATEST ) )
+	{
+		case 1:		// alpha == 0
+			out[0] = 1.0f;
+			out[1] = -1e-9f;
+			break;
+		case 2:		// alpha >= 0.5
+			out[0] = -1.0f;
+			out[1] = 0.5f - 1e-7f;
+			break;
+		case 3:		// alpha < 0.5
+			out[0] = 1.0f;
+			out[1] = -0.5f;
+			break;
+		default:
+			out[0] = 0.0f;
+			out[1] = 1.0f;
+			break;
+	}
+}
+
+/*
+** EacpTexCoords
+**
+** tcGen and tcMod: the stage's, from the cache, for a program with
+** USE_TCGEN / USE_TCMOD; otherwise the identity, which ModTexCoords is when
+** nothing is set (the program without them reads attr_TexCoord0 as it is).
+*/
+static void EacpTexCoords( const shaderProgram_t *sp, qboolean tcGenAndMod, qeacpDraw_t *draw )
+{
+	int k;
+
+	draw->tcGen[0] = 1.0f;
+
+	if ( tcGenAndMod )
+	{
+		const int tcGen = EacpUniformInt( sp, UNIFORM_TCGEN0 );
+
+		for ( k = 0; k < 8; k++ )
+			EacpCopy4( draw->texMatrix[k], EacpUniform( sp, UNIFORM_DIFFUSETEXMATRIX0 + k ), 4, 0.0f );
+
+		draw->tcGen[1] = tcGen == TCGEN_LIGHTMAP ? 1.0f : 0.0f;
+		draw->tcGen[2] = tcGen == TCGEN_ENVIRONMENT_MAPPED ? 1.0f : 0.0f;
+		draw->tcGen[3] = tcGen == TCGEN_VECTOR ? 1.0f : 0.0f;
+
+		EacpCopy4( draw->tcGenVector0, EacpUniform( sp, UNIFORM_TCGEN0VECTOR0 ), 3, 0.0f );
+		EacpCopy4( draw->tcGenVector1, EacpUniform( sp, UNIFORM_TCGEN0VECTOR1 ), 3, 0.0f );
+	}
+	else
+	{
+		for ( k = 0; k < 8; k++ )
+		{
+			draw->texMatrix[k][0] = ( k & 1 ) ? 0.0f : 1.0f;
+			draw->texMatrix[k][1] = ( k & 1 ) ? 1.0f : 0.0f;
+		}
+	}
+}
+
+/*
+** EacpDeform
+**
+** u_DeformGen, u_Time, u_DeformParams (five floats) and u_FogEyeT.
+*/
+static void EacpDeform( const shaderProgram_t *sp, qeacpDraw_t *draw )
+{
+	const float *params = EacpUniform( sp, UNIFORM_DEFORMPARAMS );
+
+	draw->deform[0] = (float)EacpUniformInt( sp, UNIFORM_DEFORMGEN );
+	draw->deform[1] = *EacpUniform( sp, UNIFORM_TIME );
+	draw->deform[2] = params[4];
+	draw->deform[3] = *EacpUniform( sp, UNIFORM_FOGEYET );
+
+	EacpCopy4( draw->deformParams, params, 4, 0.0f );
+}
+
+static void EacpFog( const shaderProgram_t *sp, qeacpDraw_t *draw )
+{
+	EacpCopy4( draw->fogDistance, EacpUniform( sp, UNIFORM_FOGDISTANCE ), 4, 0.0f );
+	EacpCopy4( draw->fogDepth, EacpUniform( sp, UNIFORM_FOGDEPTH ), 4, 0.0f );
+}
+
+/*
+** EacpLightallVariant
+**
+** The QEACP_LIGHTALL_* bits of a lit lightall: what GLSL_InitGPUShaders
+** defines for it, from its LIGHTDEF_* index and the cvars it reads (latched,
+** as the GL programs are, at vid_restart).
+*/
+static int EacpLightallVariant( int defs )
+{
+	const int lightType = defs & LIGHTDEF_LIGHTTYPE_MASK;
+	const qboolean fastLight = !( r_normalMapping->integer || r_specularMapping->integer );
+	int variant = lightType;
+
+	if ( defs & LIGHTDEF_ENTITY_VERTEX_ANIMATION )
+		variant |= QEACP_LIGHTALL_MODELMATRIX;
+
+	if ( fastLight )
+		return variant | QEACP_LIGHTALL_FASTLIGHT;
+
+	if ( r_normalMapping->integer )
+		variant |= QEACP_LIGHTALL_NORMALMAP;
+
+	if ( r_specularMapping->integer )
+		variant |= QEACP_LIGHTALL_SPECULARMAP;
+
+	if ( lightType == LIGHTDEF_USE_LIGHTMAP && r_deluxeMapping->integer )
+		variant |= QEACP_LIGHTALL_DELUXEMAP;
+
+	if ( !r_cubeMapping->integer && r_deluxeSpecular->value > 0.000001f )
+		variant |= QEACP_LIGHTALL_DELUXESPEC;
+
+	if ( r_pbr->integer )
+		variant |= QEACP_LIGHTALL_PBR;
+
+	if ( r_glossType->integer >= 0 && r_glossType->integer <= 3 )
+		variant |= r_glossType->integer << QEACP_LIGHTALL_GLOSS_SHIFT;
+
+	return variant;
+}
+
+/*
+** EacpResolveProgram
+**
+** The program the bound GL program is drawn with, and its uniforms from the
+** engine's cache. qfalse for a program eacp does not draw (yet).
+*/
+static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw, float *lerp )
+{
+	*lerp = 0.0f;
+
+	EacpAlphaTest( sp, draw->alphaTest );
+
+	if ( sp >= tr.genericShader && sp < tr.genericShader + GENERICDEF_COUNT )
+	{
+		const int defs = (int)( sp - tr.genericShader );
+
+		// skinning: the bone matrices are not in the cache (no bones, 5c)
+		if ( defs & GENERICDEF_USE_BONE_ANIMATION )
+			return qfalse;
+
+		if ( defs & GENERICDEF_USE_VERTEX_ANIMATION )
+			*lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
+
+		draw->program = QEACP_PROGRAM_GENERIC;
+		draw->variant = ( ( defs & GENERICDEF_USE_DEFORM_VERTEXES ) ? QEACP_GENERIC_DEFORM : 0 )
+			| ( ( defs & GENERICDEF_USE_RGBAGEN ) ? QEACP_GENERIC_RGBAGEN : 0 )
+			| ( ( defs & GENERICDEF_USE_FOG ) ? QEACP_GENERIC_FOG : 0 );
+
+		EacpCopy4( draw->baseColor, EacpUniform( sp, UNIFORM_BASECOLOR ), 4, 0.0f );
+		EacpCopy4( draw->vertColor, EacpUniform( sp, UNIFORM_VERTCOLOR ), 4, 0.0f );
+		EacpCopy4( draw->localViewOrigin, EacpUniform( sp, UNIFORM_LOCALVIEWORIGIN ), 3, 0.0f );
+		EacpTexCoords( sp, ( defs & GENERICDEF_USE_TCGEN_AND_TCMOD ) != 0, draw );
+		EacpDeform( sp, draw );
+
+		if ( defs & GENERICDEF_USE_RGBAGEN )
+		{
+			const int colorGen = EacpUniformInt( sp, UNIFORM_COLORGEN );
+			const int alphaGen = EacpUniformInt( sp, UNIFORM_ALPHAGEN );
+
+			draw->rgbaGen[0] = colorGen == CGEN_LIGHTING_DIFFUSE ? 1.0f : 0.0f;
+			draw->rgbaGen[1] = alphaGen == AGEN_LIGHTING_SPECULAR ? 1.0f : 0.0f;
+			draw->rgbaGen[2] = alphaGen == AGEN_PORTAL ? 1.0f : 0.0f;
+			draw->rgbaGen[3] = *EacpUniform( sp, UNIFORM_PORTALRANGE );
+
+			EacpCopy4( draw->ambientLight, EacpUniform( sp, UNIFORM_AMBIENTLIGHT ), 3, 0.0f );
+			EacpCopy4( draw->directedLight, EacpUniform( sp, UNIFORM_DIRECTEDLIGHT ), 3, 0.0f );
+			EacpCopy4( draw->modelLightDir, EacpUniform( sp, UNIFORM_MODELLIGHTDIR ), 3, 0.0f );
+		}
+
+		if ( defs & GENERICDEF_USE_FOG )
+		{
+			EacpFog( sp, draw );
+			EacpCopy4( draw->fogColorMask, EacpUniform( sp, UNIFORM_FOGCOLORMASK ), 4, 0.0f );
+		}
+
+		return qtrue;
+	}
+
+	if ( sp >= tr.lightallShader && sp < tr.lightallShader + LIGHTDEF_COUNT )
+	{
+		const int defs = (int)( sp - tr.lightallShader );
+
+		if ( defs & LIGHTDEF_ENTITY_BONE_ANIMATION )
+			return qfalse;
+
+		// every draw of an entity other than the world, the 2D one too
+		if ( defs & LIGHTDEF_ENTITY_VERTEX_ANIMATION )
+			*lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
+
+		EacpCopy4( draw->baseColor, EacpUniform( sp, UNIFORM_BASECOLOR ), 4, 0.0f );
+		EacpCopy4( draw->vertColor, EacpUniform( sp, UNIFORM_VERTCOLOR ), 4, 0.0f );
+		EacpCopy4( draw->localViewOrigin, EacpUniform( sp, UNIFORM_LOCALVIEWORIGIN ), 3, 0.0f );
+		EacpTexCoords( sp, ( defs & LIGHTDEF_USE_TCGEN_AND_TCMOD ) != 0, draw );
+
+		// lightall with no light type is generic without RGBAGEN:
+		// CollapseStagesToGLSL makes every colormap stage of a shader script
+		// lightall (the console, the menu backgrounds, the sky), and
+		// lightall_fp's colour is then diffuse * var_Color
+		if ( !( defs & LIGHTDEF_LIGHTTYPE_MASK ) )
+		{
+			draw->program = QEACP_PROGRAM_GENERIC;
+			draw->variant = 0;
+			return qtrue;
+		}
+
+		// the parallax and sun-shadow bits are drawn without (5e/5f): the
+		// first needs r_parallaxMapping, the second a sun and the FBOs
+		draw->program = QEACP_PROGRAM_LIGHTALL;
+		draw->variant = EacpLightallVariant( defs );
+
+		Com_Memcpy( draw->modelMatrix, EacpUniform( sp, UNIFORM_MODELMATRIX ), sizeof( draw->modelMatrix ) );
+		EacpCopy4( draw->viewOrigin, EacpUniform( sp, UNIFORM_VIEWORIGIN ), 3, 0.0f );
+		EacpCopy4( draw->lightOrigin, EacpUniform( sp, UNIFORM_LIGHTORIGIN ), 4, 0.0f );
+		draw->lightInfo[0] = *EacpUniform( sp, UNIFORM_LIGHTRADIUS );
+		draw->lightInfo[1] = r_deluxeSpecular->value;
+		EacpCopy4( draw->ambientLight, EacpUniform( sp, UNIFORM_AMBIENTLIGHT ), 3, 0.0f );
+		EacpCopy4( draw->directedLight, EacpUniform( sp, UNIFORM_DIRECTEDLIGHT ), 3, 0.0f );
+		EacpCopy4( draw->normalScale, EacpUniform( sp, UNIFORM_NORMALSCALE ), 4, 0.0f );
+		EacpCopy4( draw->specularScale, EacpUniform( sp, UNIFORM_SPECULARSCALE ), 4, 0.0f );
+		EacpCopy4( draw->enableTextures, EacpUniform( sp, UNIFORM_ENABLETEXTURES ), 4, 0.0f );
+
+		draw->textures[QEACP_TEXTURE_LIGHTMAP] = eacp.boundTextures[TB_LIGHTMAP];
+		draw->textures[QEACP_TEXTURE_NORMAL] = eacp.boundTextures[TB_NORMALMAP];
+		draw->textures[QEACP_TEXTURE_DELUXE] = eacp.boundTextures[TB_DELUXEMAP];
+		draw->textures[QEACP_TEXTURE_SPECULAR] = eacp.boundTextures[TB_SPECULARMAP];
+		return qtrue;
+	}
+
+	if ( sp >= tr.fogShader && sp < tr.fogShader + FOGDEF_COUNT )
+	{
+		const int defs = (int)( sp - tr.fogShader );
+
+		if ( defs & FOGDEF_USE_BONE_ANIMATION )
+			return qfalse;
+
+		if ( defs & FOGDEF_USE_VERTEX_ANIMATION )
+			*lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
+
+		draw->program = QEACP_PROGRAM_FOGPASS;
+		draw->variant = ( defs & FOGDEF_USE_DEFORM_VERTEXES ) ? QEACP_FOG_DEFORM : 0;
+
+		EacpDeform( sp, draw );
+		EacpFog( sp, draw );
+		EacpCopy4( draw->color, EacpUniform( sp, UNIFORM_COLOR ), 4, 0.0f );
+		return qtrue;
+	}
+
+	if ( sp >= tr.dlightShader && sp < tr.dlightShader + DLIGHTDEF_COUNT )
+	{
+		const int defs = (int)( sp - tr.dlightShader );
+
+		draw->program = QEACP_PROGRAM_DLIGHT;
+		draw->variant = ( defs & DLIGHTDEF_USE_DEFORM_VERTEXES ) ? QEACP_DLIGHT_DEFORM : 0;
+
+		EacpDeform( sp, draw );
+		EacpCopy4( draw->color, EacpUniform( sp, UNIFORM_COLOR ), 4, 0.0f );
+		EacpCopy4( draw->dlightInfo, EacpUniform( sp, UNIFORM_DLIGHTINFO ), 4, 0.0f );
+		return qtrue;
+	}
+
+	if ( sp == &tr.textureColorShader )
+	{
+		draw->program = QEACP_PROGRAM_TEXTURECOLOR;
+		EacpCopy4( draw->color, EacpUniform( sp, UNIFORM_COLOR ), 4, 0.0f );
+		return qtrue;
+	}
+
+	return qfalse;
+}
+
+/*
+** EacpGeometry
+**
+** Where the draw's vertices come from: a static vao's GPU copy, the stream
+** the previous draw wrote (the next stage of the same tess flush), or a
+** fresh gather. qfalse when there is nothing valid to draw.
+*/
+static qboolean EacpGeometry( qeacpDraw_t *draw, int numIndexes, int firstIndex, int indexSize, float lerp )
+{
+	const vao_t *vao = eacp.vao;
+	const eacpBuffer_t *vb = EacpBuffer( vao->vertexesVBO );
+	const eacpBuffer_t *ib = EacpBuffer( vao->indexesIBO );
+	const uint32_t attribs = vao == tess.vao ? glState.vertexAttribsEnabled : 0;
+	eacpStreamed_t *s = &eacp.streamed;
+	int numVertices;
+
+	if ( !vb || !ib || numIndexes <= 0 || firstIndex < 0 || ( firstIndex + numIndexes ) * indexSize > ib->size )
+		return qfalse;
+
+	draw->numIndices = numIndexes;
+
+	if ( vao != tess.vao && indexSize == (int)sizeof( glIndex_t ) )
+	{
+		const unsigned int geometry = EacpStaticVao( vao, lerp );
+
+		if ( geometry )
+		{
+			draw->geometry = geometry;
+			draw->firstIndex = firstIndex;
+			draw->indexSize = indexSize;
+			eacp.staticDraws++;
+			return qtrue;
+		}
+	}
+
+	if ( s->serial && s->serial == QEacpR_StreamSerial() && s->vao == vao
+		&& s->vertexGeneration == vb->generation && s->indexGeneration == ib->generation
+		&& s->attribsEnabled == attribs && s->firstIndex == firstIndex && s->numIndexes == numIndexes
+		&& s->indexSize == indexSize && s->lerp == lerp )
+	{
+		draw->reuseStream = 1;
+		draw->numVertices = s->numVertices;
+		eacp.reusedDraws++;
+		return qtrue;
+	}
+
+	s->serial = 0;
+
+	numVertices = EacpGather( vao, numIndexes, firstIndex, indexSize, lerp );
+
+	if ( !numVertices )
+		return qfalse;
+
+	draw->vertices = eacp.vertices;
+	draw->numVertices = numVertices;
+	draw->indices = eacp.indices;
+
+	s->serial = QEacpR_StreamSerial();
+	s->vao = vao;
+	s->vertexGeneration = vb->generation;
+	s->indexGeneration = ib->generation;
+	s->attribsEnabled = attribs;
+	s->firstIndex = firstIndex;
+	s->numIndexes = numIndexes;
+	s->indexSize = indexSize;
+	s->lerp = lerp;
+	s->numVertices = numVertices;
+
+	eacp.streamedDraws++;
+	return qtrue;
+}
+
 void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 {
 	shaderProgram_t *sp = ( eacp.program && eacp.program < QEACP_MAX_PROGRAMS ) ? eacp.programs[eacp.program] : NULL;
 	eacpTexture_t *t;
 	qeacpDraw_t draw;
-	int numVertices, k;
+	int k;
 	float lerp = 0.0f;
 
 	if ( !sp || !eacp.vao || !sp->uniformBuffer )
@@ -1091,112 +1595,7 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 
 	Com_Memset( &draw, 0, sizeof( draw ) );
 
-	if ( ( sp >= tr.genericShader && sp < tr.genericShader + GENERICDEF_COUNT )
-		|| ( sp >= tr.lightallShader && sp < tr.lightallShader + LIGHTDEF_COUNT ) )
-	{
-		qboolean tcGenAndMod;
-
-		if ( sp >= tr.genericShader && sp < tr.genericShader + GENERICDEF_COUNT )
-		{
-			const int defs = (int)( sp - tr.genericShader );
-
-			// skinning: the bone matrices are not in the cache (no bones, 5b)
-			if ( defs & GENERICDEF_USE_BONE_ANIMATION )
-			{
-				eacp.skippedDraws++;
-				return;
-			}
-
-			if ( defs & GENERICDEF_USE_VERTEX_ANIMATION )
-				lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
-
-			tcGenAndMod = ( defs & GENERICDEF_USE_TCGEN_AND_TCMOD ) != 0;
-		}
-		else
-		{
-			const int defs = (int)( sp - tr.lightallShader );
-
-			// lightall with no light type is generic without RGBAGEN:
-			// CollapseStagesToGLSL makes every colormap stage of a shader
-			// script lightall (the console, the menu backgrounds), and
-			// lightall_fp's colour is then diffuse * var_Color. Lit and
-			// skinned variants are the world's and the models' (5b).
-			if ( defs & ( LIGHTDEF_LIGHTTYPE_MASK | LIGHTDEF_ENTITY_BONE_ANIMATION
-				| LIGHTDEF_USE_PARALLAXMAP | LIGHTDEF_USE_SHADOWMAP ) )
-			{
-				eacp.skippedDraws++;
-				return;
-			}
-
-			// every draw of an entity other than the world, the 2D one too
-			if ( defs & LIGHTDEF_ENTITY_VERTEX_ANIMATION )
-				lerp = *EacpUniform( sp, UNIFORM_VERTEXLERP );
-
-			tcGenAndMod = ( defs & LIGHTDEF_USE_TCGEN_AND_TCMOD ) != 0;
-		}
-
-		draw.program = QEACP_PROGRAM_GENERIC;
-
-		EacpCopy4( draw.baseColor, EacpUniform( sp, UNIFORM_BASECOLOR ), 4, 0.0f );
-		EacpCopy4( draw.vertColor, EacpUniform( sp, UNIFORM_VERTCOLOR ), 4, 0.0f );
-
-		if ( tcGenAndMod )
-		{
-			const int tcGen = EacpUniformInt( sp, UNIFORM_TCGEN0 );
-
-			for ( k = 0; k < 8; k++ )
-				EacpCopy4( draw.texMatrix[k], EacpUniform( sp, UNIFORM_DIFFUSETEXMATRIX0 + k ), 4, 0.0f );
-
-			draw.tcGen[0] = 1.0f;
-			draw.tcGen[1] = tcGen == TCGEN_LIGHTMAP ? 1.0f : 0.0f;
-			draw.tcGen[2] = tcGen == TCGEN_ENVIRONMENT_MAPPED ? 1.0f : 0.0f;
-			draw.tcGen[3] = tcGen == TCGEN_VECTOR ? 1.0f : 0.0f;
-
-			EacpCopy4( draw.tcGenVector0, EacpUniform( sp, UNIFORM_TCGEN0VECTOR0 ), 3, 0.0f );
-			EacpCopy4( draw.tcGenVector1, EacpUniform( sp, UNIFORM_TCGEN0VECTOR1 ), 3, 0.0f );
-			EacpCopy4( draw.localViewOrigin, EacpUniform( sp, UNIFORM_LOCALVIEWORIGIN ), 3, 0.0f );
-		}
-		else
-		{
-			// the identity, which ModTexCoords is when nothing is set: the
-			// program without USE_TCMOD reads attr_TexCoord0 as it is
-			for ( k = 0; k < 8; k++ )
-			{
-				draw.texMatrix[k][0] = ( k & 1 ) ? 0.0f : 1.0f;
-				draw.texMatrix[k][1] = ( k & 1 ) ? 1.0f : 0.0f;
-			}
-
-			draw.tcGen[0] = 1.0f;
-		}
-
-		// generic_fp.glsl's u_AlphaTest as one linear test: the fragment is
-		// discarded when alpha * x + y < 0
-		switch ( EacpUniformInt( sp, UNIFORM_ALPHATEST ) )
-		{
-			case 1:		// alpha == 0
-				draw.alphaTest[0] = 1.0f;
-				draw.alphaTest[1] = -1e-9f;
-				break;
-			case 2:		// alpha >= 0.5
-				draw.alphaTest[0] = -1.0f;
-				draw.alphaTest[1] = 0.5f - 1e-7f;
-				break;
-			case 3:		// alpha < 0.5
-				draw.alphaTest[0] = 1.0f;
-				draw.alphaTest[1] = -0.5f;
-				break;
-			default:
-				draw.alphaTest[0] = 0.0f;
-				draw.alphaTest[1] = 1.0f;
-				break;
-		}
-	}
-	else if ( sp == &tr.textureColorShader )
-	{
-		draw.program = QEACP_PROGRAM_TEXTURECOLOR;
-		EacpCopy4( draw.color, EacpUniform( sp, UNIFORM_COLOR ), 4, 0.0f );
-	}
-	else
+	if ( !EacpResolveProgram( sp, &draw, &lerp ) )
 	{
 		eacp.skippedDraws++;
 		return;
@@ -1209,13 +1608,21 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	for ( k = 0; k < 4; k++ )
 		draw.mvp[k * 4 + 2] = 0.5f * ( draw.mvp[k * 4 + 2] + draw.mvp[k * 4 + 3] );
 
-	draw.texture = eacp.boundTextures[TB_DIFFUSEMAP];
-	t = EacpTexture( draw.texture );
+	draw.textures[QEACP_TEXTURE_DIFFUSE] = draw.program == QEACP_PROGRAM_FOGPASS ? 0 : eacp.boundTextures[TB_DIFFUSEMAP];
+	t = EacpTexture( draw.textures[QEACP_TEXTURE_DIFFUSE] );
 
 	if ( t && t->defined )
 		draw.sampling = ( t->linear ? QEACP_SAMPLING_LINEAR : 0 ) | ( t->repeat ? QEACP_SAMPLING_REPEAT : 0 );
 	else
-		draw.texture = 0;
+		draw.textures[QEACP_TEXTURE_DIFFUSE] = 0;
+
+	for ( k = QEACP_TEXTURE_LIGHTMAP; k < QEACP_TEXTURE_COUNT; k++ )
+	{
+		const eacpTexture_t *other = EacpTexture( draw.textures[k] );
+
+		if ( !other || !other->defined )
+			draw.textures[k] = 0;
+	}
 
 	draw.stateBits = glState.glStateBits & ~GLS_ATEST_BITS;
 	draw.cull = eacp.cull;
@@ -1224,32 +1631,28 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 	draw.offsetUnits = r_offsetUnits->value;
 	draw.colorMask = eacp.colorMask;
 
-	numVertices = EacpGather( eacp.vao, numIndexes, firstIndex, indexSize, lerp );
-
-	if ( !numVertices )
+	if ( !EacpGeometry( &draw, numIndexes, firstIndex, indexSize, lerp ) )
 		return;
-
-	draw.vertices = eacp.vertices;
-	draw.numVertices = numVertices;
-	draw.indices = eacp.indices;
-	draw.numIndices = numIndexes;
 
 	if ( eacp.logDraws && eacp.logDraws->integer > 0 )
 	{
-		const qeacpVertex_t *v0 = &draw.vertices[0];
+		static const qeacpVertex_t none;
+		const qeacpVertex_t *v0 = draw.vertices ? &draw.vertices[0] : &none;
 
-		ri.Printf( PRINT_ALL, "eacp draw: prog %d defs %d tex %u (%dx%d) samp %d bits 0x%x cull %d idx %d vtx %d "
-			"v0 (%g %g %g) st (%g %g) col (%g %g %g %g) base (%g %g %g %g) vert (%g %g %g %g) tm0 (%g %g %g %g) tm1 (%g %g %g %g) at (%g %g)\n",
-			draw.program, sp >= tr.lightallShader && sp < tr.lightallShader + LIGHTDEF_COUNT ? (int)( sp - tr.lightallShader )
-				: draw.program == QEACP_PROGRAM_GENERIC ? (int)( sp - tr.genericShader ) : -1,
-			draw.texture, t ? t->width : 0, t ? t->height : 0, draw.sampling, draw.stateBits, draw.cull,
-			numIndexes, numVertices, v0->xyz[0], v0->xyz[1], v0->xyz[2], v0->st0[0], v0->st0[1],
+		ri.Printf( PRINT_ALL, "eacp draw: prog %d var 0x%x tex %u (%dx%d) lm %u samp %d bits 0x%x cull %d idx %d vtx %d "
+			"geom %u reuse %d v0 (%g %g %g) st (%g %g) col (%g %g %g %g) base (%g %g %g %g) vert (%g %g %g %g) "
+			"tm0 (%g %g %g %g) tm1 (%g %g %g %g) at (%g %g) def (%g %g %g %g)\n",
+			draw.program, draw.variant, draw.textures[QEACP_TEXTURE_DIFFUSE], t ? t->width : 0, t ? t->height : 0,
+			draw.textures[QEACP_TEXTURE_LIGHTMAP], draw.sampling, draw.stateBits, draw.cull,
+			numIndexes, draw.numVertices, draw.geometry, draw.reuseStream,
+			v0->xyz[0], v0->xyz[1], v0->xyz[2], v0->st0[0], v0->st0[1],
 			v0->color[0], v0->color[1], v0->color[2], v0->color[3],
 			draw.baseColor[0], draw.baseColor[1], draw.baseColor[2], draw.baseColor[3],
 			draw.vertColor[0], draw.vertColor[1], draw.vertColor[2], draw.vertColor[3],
 			draw.texMatrix[0][0], draw.texMatrix[0][1], draw.texMatrix[0][2], draw.texMatrix[0][3],
 			draw.texMatrix[1][0], draw.texMatrix[1][1], draw.texMatrix[1][2], draw.texMatrix[1][3],
-			draw.alphaTest[0], draw.alphaTest[1] );
+			draw.alphaTest[0], draw.alphaTest[1],
+			draw.deform[0], draw.deform[1], draw.deform[2], draw.deform[3] );
 	}
 
 	QEacpR_Draw( &draw );

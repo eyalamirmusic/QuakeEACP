@@ -65,6 +65,13 @@ struct ProgramVariant
     std::optional<ShaderLibrary> library;
 };
 
+struct StaticGeometry
+{
+    std::unique_ptr<Buffer> vertices;
+    std::unique_ptr<Buffer> indices;
+    std::int64_t bytes = 0;
+};
+
 struct Backend
 {
     bool initialised = false;
@@ -76,9 +83,18 @@ struct Backend
     std::unique_ptr<Texture> white;
     std::unique_ptr<Texture> gammaRamp;
 
-    // [program][sampling]
-    ProgramVariant programs[QEACP_PROGRAM_COUNT][QEACP_SAMPLING_COUNT];
+    // by programKey: program, variant bits, sampling
+    std::unordered_map<std::uint32_t, ProgramVariant> programs;
     std::unordered_map<std::uint64_t, std::unique_ptr<RenderPipeline>> pipelines;
+
+    std::unordered_map<unsigned int, StaticGeometry> geometry;
+    std::int64_t staticBytes = 0;
+
+    // the last streamed draw's ranges, for reuseStream
+    BufferRange streamedVertices;
+    BufferRange streamedIndices;
+    unsigned int streamSerial = 1;
+    unsigned int streamedSerial = 0;
 
     std::unique_ptr<ClearProgram> clearProgram;
     std::optional<ShaderLibrary> clearLibrary;
@@ -110,6 +126,7 @@ struct Backend
 
     int draws = 0;
     int pipelinesBuilt = 0;
+    int programsBuilt = 0;
 };
 
 Backend backend;
@@ -131,16 +148,61 @@ Programs
 -----------------------------------------------------------------------------
 */
 
-ProgramVariant& variantFor(int program, int sampling)
+// Which variant bits each program is built with; the others are dropped from
+// its key, so a bit a program ignores cannot multiply its variants.
+int variantBitsFor(int program, int variant)
 {
-    auto& variant = backend.programs[program][sampling & 3];
+    switch (program)
+    {
+        case QEACP_PROGRAM_GENERIC: return variant & 0x7;
+        case QEACP_PROGRAM_LIGHTALL: return variant & 0x7ff;
+        case QEACP_PROGRAM_FOGPASS: return variant & QEACP_FOG_DEFORM;
+        case QEACP_PROGRAM_DLIGHT: return variant & QEACP_DLIGHT_DEFORM;
+        default: return 0;
+    }
+}
+
+// fogpass samples nothing, so it has one variant per bit set, not four
+int samplingBitsFor(int program, int sampling)
+{
+    return program == QEACP_PROGRAM_FOGPASS ? 0 : (sampling & 3);
+}
+
+std::uint32_t programKey(int program, int variant, int sampling)
+{
+    return ((std::uint32_t) program << 24) | ((std::uint32_t) variantBitsFor(program, variant) << 4)
+           | (std::uint32_t) samplingBitsFor(program, sampling);
+}
+
+ProgramVariant& variantFor(int program, int variantBits, int samplingBits)
+{
+    auto& variant = backend.programs[programKey(program, variantBits, samplingBits)];
+
+    const int bits = variantBitsFor(program, variantBits);
+    const int sampling = samplingBitsFor(program, samplingBits);
 
     if (!variant.program)
     {
-        if (program == QEACP_PROGRAM_GENERIC)
-            variant.program = std::make_unique<GenericProgram>(sampling & 3);
-        else
-            variant.program = std::make_unique<TextureColorProgram>(sampling & 3);
+        switch (program)
+        {
+            case QEACP_PROGRAM_GENERIC:
+                variant.program = std::make_unique<GenericProgram>(bits, sampling);
+                break;
+            case QEACP_PROGRAM_LIGHTALL:
+                variant.program = std::make_unique<LightAllProgram>(bits, sampling);
+                break;
+            case QEACP_PROGRAM_FOGPASS:
+                variant.program = std::make_unique<FogPassProgram>(bits);
+                break;
+            case QEACP_PROGRAM_DLIGHT:
+                variant.program = std::make_unique<DlightProgram>(bits, sampling);
+                break;
+            default:
+                variant.program = std::make_unique<TextureColorProgram>(sampling);
+                break;
+        }
+
+        backend.programsBuilt++;
     }
 
     if (!variant.library)
@@ -204,12 +266,15 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw)
                                   | QEACP_GLS_DEPTHMASK_TRUE | QEACP_GLS_DEPTHTEST_DISABLE
                                   | QEACP_GLS_DEPTHFUNC_EQUAL | QEACP_GLS_DEPTHFUNC_GREATER);
 
+    // bits 0-18: GLS_*; 20-22 program; 23-24 sampling; 25-26 cull; 27 polygon
+    // offset; 28-31 colour mask; 32-43 the program's variant bits
     std::uint64_t key = bits;
-    key |= (std::uint64_t) (draw.program & 0x3) << 32;
-    key |= (std::uint64_t) (draw.sampling & 0x3) << 34;
-    key |= (std::uint64_t) (draw.cull & 0x3) << 36;
-    key |= (std::uint64_t) (draw.polygonOffset ? 1 : 0) << 38;
-    key |= (std::uint64_t) (draw.colorMask & 0xf) << 39;
+    key |= (std::uint64_t) (draw.program & 0x7) << 20;
+    key |= (std::uint64_t) samplingBitsFor(draw.program, draw.sampling) << 23;
+    key |= (std::uint64_t) (draw.cull & 0x3) << 25;
+    key |= (std::uint64_t) (draw.polygonOffset ? 1 : 0) << 27;
+    key |= (std::uint64_t) (draw.colorMask & 0xf) << 28;
+    key |= (std::uint64_t) (variantBitsFor(draw.program, draw.variant) & 0xfff) << 32;
     return key;
 }
 
@@ -558,6 +623,9 @@ void beginFrame(Frame& frame, int drawableSampleCount)
 {
     backend.frame = &frame;
     backend.drawableSampleCount = drawableSampleCount > 0 ? drawableSampleCount : 1;
+
+    // what the last frame streamed is not this frame's to reuse
+    backend.streamSerial++;
 }
 
 void endFrame()
@@ -576,6 +644,7 @@ void endFrame()
     }
 
     backend.frame = nullptr;
+    backend.streamSerial++;
 }
 } // namespace QEACP::Renderer
 
@@ -624,6 +693,9 @@ extern "C" void QEacpR_Shutdown(void)
     endPass();
 
     backend.textures.clear();
+    backend.geometry.clear();
+    backend.staticBytes = 0;
+    backend.streamSerial++;
     backend.target.reset();
     backend.targetWidth = backend.targetHeight = 0;
     backend.wantedWidth = backend.wantedHeight = 0;
@@ -748,16 +820,53 @@ extern "C" void QEacpR_Clear(int color, int depth, const float rgba[4], float de
 
 extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
 {
-    if (!backend.frame || !draw->numIndices || !draw->numVertices)
+    if (!backend.frame || draw->numIndices <= 0)
         return;
 
     if (draw->program < 0 || draw->program >= QEACP_PROGRAM_COUNT)
         return;
 
+    const StaticGeometry* geometry = nullptr;
+
+    if (draw->geometry)
+    {
+        auto found = backend.geometry.find(draw->geometry);
+
+        if (found == backend.geometry.end() || !found->second.vertices || !found->second.indices)
+            return;
+
+        geometry = &found->second;
+    }
+    else if (draw->reuseStream)
+    {
+        if (backend.streamedSerial != backend.streamSerial || !backend.streamedVertices.isValid())
+            return;
+    }
+    else
+    {
+        // whatever happens to this draw, the stream is no longer the
+        // previous one's to reuse
+        backend.streamedSerial = 0;
+
+        if (!draw->numVertices || !draw->vertices || !draw->indices)
+            return;
+    }
+
     if (!beginPass(false, nullptr, false))
         return;
 
-    auto& variant = variantFor(draw->program, draw->sampling);
+    // streamed first, before anything can drop the draw, so the stages after
+    // it that reuse the stream find this draw's geometry and not an older one
+    if (!geometry && !draw->reuseStream)
+    {
+        backend.streamedVertices = backend.vertexStream->write(
+            draw->vertices, (std::int64_t) sizeof(qeacpVertex_t) * draw->numVertices);
+        backend.streamedIndices = backend.indexStream->write(
+            draw->indices, (std::int64_t) sizeof(std::uint32_t) * draw->numIndices);
+        backend.streamedSerial = backend.streamSerial;
+    }
+
+    auto& variant = variantFor(draw->program, draw->variant, draw->sampling);
 
     if (!variant.library->isValid())
         return;
@@ -767,53 +876,172 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
     if (!pipeline)
         return;
 
-    auto& texture = textureFor(draw->texture);
+    auto& diffuse = textureFor(draw->textures[QEACP_TEXTURE_DIFFUSE]);
 
-    if (draw->program == QEACP_PROGRAM_GENERIC)
+    switch (draw->program)
     {
-        auto& program = static_cast<GenericProgram&>(*variant.program);
+        case QEACP_PROGRAM_GENERIC:
+        {
+            auto& program = static_cast<GenericProgram&>(*variant.program);
 
-        program.modelViewProjection = asFloat4x4(draw->mvp);
-        program.baseColor = asFloat4(draw->baseColor);
-        program.vertColor = asFloat4(draw->vertColor);
-        program.texMatrix0 = asFloat4(draw->texMatrix[0]);
-        program.texMatrix1 = asFloat4(draw->texMatrix[1]);
-        program.texMatrix2 = asFloat4(draw->texMatrix[2]);
-        program.texMatrix3 = asFloat4(draw->texMatrix[3]);
-        program.texMatrix4 = asFloat4(draw->texMatrix[4]);
-        program.texMatrix5 = asFloat4(draw->texMatrix[5]);
-        program.texMatrix6 = asFloat4(draw->texMatrix[6]);
-        program.texMatrix7 = asFloat4(draw->texMatrix[7]);
-        program.tcGen = asFloat4(draw->tcGen);
-        program.tcGenVector0 = asFloat4(draw->tcGenVector0);
-        program.tcGenVector1 = asFloat4(draw->tcGenVector1);
-        program.localViewOrigin = asFloat4(draw->localViewOrigin);
-        program.alphaTest = asFloat4(draw->alphaTest);
-        program.image = texture;
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.baseColor = asFloat4(draw->baseColor);
+            program.vertColor = asFloat4(draw->vertColor);
+            program.texMatrix01 = asFloat4x4(&draw->texMatrix[0][0]);
+            program.texMatrix23 = asFloat4x4(&draw->texMatrix[4][0]);
+            program.tcGen = asFloat4(draw->tcGen);
+            program.tcGenVector0 = asFloat4(draw->tcGenVector0);
+            program.tcGenVector1 = asFloat4(draw->tcGenVector1);
+            program.localViewOrigin = asFloat4(draw->localViewOrigin);
+            program.alphaTest = asFloat4(draw->alphaTest);
+            program.deform = asFloat4(draw->deform);
+            program.deformParams = asFloat4(draw->deformParams);
+            program.rgbaGen = asFloat4(draw->rgbaGen);
+            program.ambientLight = asFloat4(draw->ambientLight);
+            program.directedLight = asFloat4(draw->directedLight);
+            program.modelLightDir = asFloat4(draw->modelLightDir);
+            program.fogDistance = asFloat4(draw->fogDistance);
+            program.fogDepth = asFloat4(draw->fogDepth);
+            program.fogColorMask = asFloat4(draw->fogColorMask);
+            program.image = diffuse;
+            break;
+        }
+
+        case QEACP_PROGRAM_LIGHTALL:
+        {
+            auto& program = static_cast<LightAllProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.modelMatrix = asFloat4x4(draw->modelMatrix);
+            program.baseColor = asFloat4(draw->baseColor);
+            program.vertColor = asFloat4(draw->vertColor);
+            program.texMatrix01 = asFloat4x4(&draw->texMatrix[0][0]);
+            program.texMatrix23 = asFloat4x4(&draw->texMatrix[4][0]);
+            program.tcGen = asFloat4(draw->tcGen);
+            program.tcGenVector0 = asFloat4(draw->tcGenVector0);
+            program.tcGenVector1 = asFloat4(draw->tcGenVector1);
+            program.localViewOrigin = asFloat4(draw->localViewOrigin);
+            program.viewOrigin = asFloat4(draw->viewOrigin);
+            program.alphaTest = asFloat4(draw->alphaTest);
+            program.lightOrigin = asFloat4(draw->lightOrigin);
+            program.lightInfo = asFloat4(draw->lightInfo);
+            program.ambientLight = asFloat4(draw->ambientLight);
+            program.directedLight = asFloat4(draw->directedLight);
+            program.normalScale = asFloat4(draw->normalScale);
+            program.specularScale = asFloat4(draw->specularScale);
+            program.enableTextures = asFloat4(draw->enableTextures);
+            program.diffuseMap = diffuse;
+            program.lightMap = textureFor(draw->textures[QEACP_TEXTURE_LIGHTMAP]);
+            program.normalMap = textureFor(draw->textures[QEACP_TEXTURE_NORMAL]);
+            program.deluxeMap = textureFor(draw->textures[QEACP_TEXTURE_DELUXE]);
+            program.specularMap = textureFor(draw->textures[QEACP_TEXTURE_SPECULAR]);
+            break;
+        }
+
+        case QEACP_PROGRAM_FOGPASS:
+        {
+            auto& program = static_cast<FogPassProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.deform = asFloat4(draw->deform);
+            program.deformParams = asFloat4(draw->deformParams);
+            program.fogDistance = asFloat4(draw->fogDistance);
+            program.fogDepth = asFloat4(draw->fogDepth);
+            program.color = asFloat4(draw->color);
+            break;
+        }
+
+        case QEACP_PROGRAM_DLIGHT:
+        {
+            auto& program = static_cast<DlightProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.deform = asFloat4(draw->deform);
+            program.deformParams = asFloat4(draw->deformParams);
+            program.color = asFloat4(draw->color);
+            program.dlightInfo = asFloat4(draw->dlightInfo);
+            program.alphaTest = asFloat4(draw->alphaTest);
+            program.image = diffuse;
+            break;
+        }
+
+        default:
+        {
+            auto& program = static_cast<TextureColorProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.color = asFloat4(draw->color);
+            program.image = diffuse;
+            break;
+        }
     }
-    else
-    {
-        auto& program = static_cast<TextureColorProgram&>(*variant.program);
-
-        program.modelViewProjection = asFloat4x4(draw->mvp);
-        program.color = asFloat4(draw->color);
-        program.image = texture;
-    }
-
-    const auto vertices = backend.vertexStream->write(
-        draw->vertices, (std::int64_t) sizeof(qeacpVertex_t) * draw->numVertices);
-    const auto indices = backend.indexStream->write(
-        draw->indices, (std::int64_t) sizeof(std::uint32_t) * draw->numIndices);
 
     auto& pass = *backend.pass;
 
     pass.setPipeline(*pipeline);
-    pass.setVertexBuffer(vertices);
     pass.setUniforms(*variant.program);
     variant.program->bindTextures(pass);
-    pass.drawIndexed(indices, draw->numIndices, IndexFormat::UInt32);
+
+    if (geometry)
+    {
+        pass.setVertexBuffer(*geometry->vertices);
+        pass.drawIndexed(*geometry->indices,
+                         draw->numIndices,
+                         draw->indexSize == 2 ? IndexFormat::UInt16 : IndexFormat::UInt32,
+                         draw->firstIndex);
+    }
+    else
+    {
+        pass.setVertexBuffer(backend.streamedVertices);
+        pass.drawIndexed(backend.streamedIndices, draw->numIndices, IndexFormat::UInt32);
+    }
 
     backend.draws++;
+}
+
+extern "C" void QEacpR_GeometryDefine(unsigned int id,
+                                      const qeacpVertex_t* vertices,
+                                      int numVertices,
+                                      const void* indices,
+                                      int indexBytes)
+{
+    QEacpR_GeometryDelete(id);
+
+    if (!vertices || numVertices <= 0 || !indices || indexBytes <= 0)
+        return;
+
+    auto& geometry = backend.geometry[id];
+    const auto vertexBytes = (std::int64_t) sizeof(qeacpVertex_t) * numVertices;
+
+    geometry.vertices = std::make_unique<Buffer>(
+        Device::shared(), vertices, vertexBytes, BufferUsage::Vertex, BufferStorage::Device);
+    geometry.indices = std::make_unique<Buffer>(
+        Device::shared(), indices, (std::int64_t) indexBytes, BufferUsage::Index, BufferStorage::Device);
+    geometry.bytes = vertexBytes + indexBytes;
+
+    if (!geometry.vertices->isValid() || !geometry.indices->isValid())
+    {
+        backend.geometry.erase(id);
+        return;
+    }
+
+    backend.staticBytes += geometry.bytes;
+}
+
+extern "C" void QEacpR_GeometryDelete(unsigned int id)
+{
+    auto found = backend.geometry.find(id);
+
+    if (found == backend.geometry.end())
+        return;
+
+    backend.staticBytes -= found->second.bytes;
+    backend.geometry.erase(found);
+}
+
+extern "C" unsigned int QEacpR_StreamSerial(void)
+{
+    return backend.streamSerial;
 }
 
 extern "C" void QEacpR_Submit(void)
@@ -857,8 +1085,10 @@ extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba
     return 1;
 }
 
-extern "C" void QEacpR_GetStats(int* draws, int* pipelines)
+extern "C" void QEacpR_GetStats(int* draws, int* pipelines, int* programs, int* staticKiB)
 {
     *draws = backend.draws;
     *pipelines = backend.pipelinesBuilt;
+    *programs = backend.programsBuilt;
+    *staticKiB = (int) (backend.staticBytes / 1024);
 }
