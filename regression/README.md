@@ -143,7 +143,9 @@ regression/gate.sh scene iqm-metal --scene iqm --assets ~/Data/QuakeEACP-assets/
 ```
 
 `scene` is `gate.ps1 scene` (see "Targeted scenes" above): the same cfgs,
-autoexec and `--assets` copy.
+autoexec and `--assets` copy. With HDR on (the default since 5d), pass `--set
+r_autoExposure 0` to scenes you compare: auto-exposure's level sampling phase
+depends on how many frames the map load drew, so runs differ (plan.md, G52).
 
 - `--perceptual` runs `python3 -I` with the standard library only (zlib), no
   Pillow or numpy. It prints the same per-frame table and summary as

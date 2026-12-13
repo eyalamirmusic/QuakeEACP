@@ -1198,6 +1198,68 @@ r_postProcess 0` throughout):**
   model (the same mips and filtering differences as the gate); the model itself
   matches.
 
+**Integration of 5c/5d (cross-platform)** (branch `phase5-int2`: `main` +
+`phase5b-unix` + `phase5d` + `phase5c`):
+
+- **Merge.** The pipeline key is now: bits 0-18 `GLS_*`, 20-22 the program's low
+  bits, 23-24 sampling, 25-26 cull, 27 polygon offset, 28-31 colour mask, 32-47
+  the program's variant bits (16: 5c's `*_VERTEXANIM`/`*_BONEANIM` take lightall
+  to 13), 48-51 the bound target (5d: format code, log2 samples), 52-55 the
+  program's high bits (a `static_assert` that `QEACP_PROGRAM_COUNT` fits 7 bits);
+  56-63 free. 5d had put the target at 44-47, inside 5c's variant field. The
+  program enum is 5d's (5c added variant bits, no programs). `QEacpR_TestDepths`
+  (5c's flare probes) now probes the bound target, not the frame target: with
+  HDR on the flares are tested while `tr.renderFbo` (RGBA16F, multisampled with
+  MSAA) is bound, so the probe pipeline is keyed by target signature (format,
+  sample count), the pass borrows the target's depth plane (`depthTarget`), and
+  the scissor flips against the target's height. 5c's animated draws needed
+  nothing: they go through `pipelineFor`, which already takes the target.
+  `gate.sh` has `scene` (and `--assets`), as `gate.ps1`.
+- **eacp pin.** `cmake/Eacp.cmake` pins `EACP_GIT_TAG` to `43de65c4` (develop, #471,
+  which 5c and 5d were built and accepted against; it has
+  `eacp::GPU::halfToFloat`, which 5d needs). An existing build cache keeps its
+  old value (`develop`): reconfigure with `-DEACP_GIT_TAG=...`.
+- **Windows** (`win` build, `win-desktop` RTX 5070 Ti D3D12, every frame,
+  `int2-*` in `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\`): default HDR profile
+  GL against eacp average mean 0.007 (worst max 189), as 5d; eacp twice 800/800;
+  against `p5d-eacp1` 798/800 (frames 83 and 175 by 1 level: GPU animation,
+  `r_eacpGpuAnimation 0` gives the same two); `r_hdr 0 r_postProcess 0` against
+  `p5b-gl` 0.004; SDL exe default (= `p5d-def`, `p5d-gl`), showcase, vanilla
+  800/800 against `p5d-*` and `p5b-*`; MSAA (`r_ext_framebuffer_multisample 4`)
+  against `p5d-gl-msaa` 0.085 (5d: 0.085); flares on against off 0.155 on both GL
+  and eacp, GL against eacp with flares 0.007, and the same with MSAA (0.157), so
+  the probes work on the HDR and MSAA targets; `r_dlightMode 1` GL against eacp
+  0.007; scenes with `r_autoExposure 0` (G52), GL against eacp: `md3lerp` 0.004,
+  `iqm` 0.004, `portal` 0.005, with MSAA 0.040, 0.043, 0.066; GPU against CPU
+  animation `md3lerp` identical, `iqm` 0.001 (max 5), `portal` identical. Menu
+  against `p5d-menu-eacp` 0.20 and 1.69 (wall-clock animation). `dumpbin
+  /dependents ioquake3-eacp.exe`: no `SDL2.dll`, no `OPENGL32.dll` (5b-unix's
+  CMake change in a Windows `BOTH` build). `r_ext_multisample 4` changes nothing
+  with FBOs on (800/800 against no MSAA), as on GL.
+- **macOS** (`macbook`, M5 Max, Metal, `BOTH` build; GL is the SDL
+  `ioquake3.app` on the same box): HDR twice and LDR twice 800/800; HDR GL against
+  Metal **0.002** (0.36% of pixels), LDR 0.000 (0.11%; 5b's mips made it 0.199);
+  against the Windows eacp capture 0.201 (HDR) and 0.182 (LDR), worst frames
+  356-366 (G51). MSAA GL against Metal 0.080, MSAA against none 0.277 on Metal and
+  0.279 on GL: eacp's resolve-into-self works on Metal. Flares on against off
+  0.153 on both, GL against Metal with flares 0.002; `r_dlightMode 1` 0.002.
+  Scenes: GPU against CPU animation `md3lerp` identical, `iqm` 0.001 (max 5); GL
+  against Metal with `r_autoExposure 0`: `portal` 0.003, `md3lerp` 0.279 and
+  `iqm` 0.275 (G52: a time-animation phase, not the model). Menu 5.6, console
+  4.1 (G16's 120 Hz wall clock, as 5b). `otool -L`: no SDL, no OpenGL.
+- **Linux** (`linux`, M1 Max, Vulkan, EACP-only build, headless `kwin_wayland
+  --virtual --no-lockscreen`; GL reference is macOS's): HDR twice and LDR twice
+  800/800; HDR GL against Vulkan 0.004, LDR 0.003; Vulkan against Metal 0.003
+  (both); against Windows eacp 0.199 and 0.181 (G51). MSAA GL against Vulkan
+  0.080, MSAA against none 0.277 (GL 0.279): resolve-into-self works on Vulkan.
+  Flares on against off 0.153 (GL 0.153), with MSAA 0.155; `r_dlightMode 1`
+  0.004. Scenes with `r_autoExposure 0`, GL against Vulkan: `md3lerp`, `iqm`,
+  `portal` 0.002 each, with MSAA 0.040, 0.042, 0.063; GPU against CPU animation
+  identical, identical-to-0.001, identical. Menu 2.4, console 5.1. `ldd`: no SDL,
+  no libGL (Vulkan is loaded at run time).
+- **No backend-specific fixes were needed** in `code/renderergl2/eacp/` beyond the
+  merge itself (the key layout and the flare probes on the bound target).
+
 ### Phase 6: removal
 
 All of this happens once the eacp build passes the default, showcase and vanilla
@@ -1444,6 +1506,7 @@ are as of when they were found. G25–G29 are unused.
 | G40 | **No depth-only render target** (found in 5d): a depth plane belongs to a colour target (`TextureDescriptor::depth`; `DepthTarget` names another target's plane) | **open**, not needed by 5d | the sun's four shadow maps and the projected shadows (5e/5f): GL's FBOs there carry a dummy RGBA8 colour renderbuffer anyway (the engine's own FIXME), so the same works here at the same cost; sampling the plane needs `sampleableDepth` | A colour target per shadow map, as GL does; or eacp: a depth-only texture kind |
 | G50 | **Wayland: a `Window::setSize` right after the window maps does not stick** (found running 5b on Vulkan, under a headless KWin) | **workaround** | `GLimp_Init` resizes the 2560x1440 window to the mode (640x480); the window keeps its old size until a second request. Likely a configure that still names the old size, which `WaylandWindow::configure` takes as the floating size (not traced further). The host's resize check then ran a `vid_restart` mid-timedemo | `IN_Frame` asks for the mode's size again with a fixed `r_mode` instead of restarting (only `r_mode -2` restarts). eacp: ignore a configure size older than the client's last `setSize` for a floating window, or let `setSize` win (eacp issue 22) |
 | G51 | **Captures differ between arm64 and x86_64 whatever the renderer** (found running 5b on Metal and Vulkan) | **open, by nature** | perceptual comparisons against the Windows captures: frames 356-366 of the gate demo show a bot in a different animation pose (worst mean 6.5), GL against GL as much as Metal/Vulkan against D3D12 | Compare backends within one architecture (macOS GL is the reference for Metal and Vulkan), or read the 356-366 window as known. The cause (the QVM interpreter on arm64 against the x86_64 JIT, or libm) is not investigated |
+| G52 | **Scene captures (`gate scene`) are not repeatable with HDR on** (found integrating 5c/5d) | **open**, gate method (not a renderer bug) | `RB_ToneMap` recomputes the target levels only every 6th `tr.frameCount`, and the count at a scene's capture depends on how many frames the map load drew, so two runs of one exe can tonemap with different levels: the `portal` scene (a bright animated portal) moved 3-10 in mean between runs of the same exe on D3D12 and Vulkan, `md3lerp` 0.27 on Metal. On Metal (only), a run also sometimes lands one fixed-time frame off, shifting time-animated shaders (the torch, the portal's lights) by the same amount, even with `r_autoExposure 0` | Compare scenes with `--set r_autoExposure 0` (then the same exe is repeatable, and GL against eacp is 0.002-0.005), and read a Metal GL-against-eacp scene diff of about 0.27 as this; the timedemo gate is unaffected (cold start, frames by snapshot). A fix: a scene autoexec that pins the levels phase, or the Metal host's frame stepping (G10/G21) looked at |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
