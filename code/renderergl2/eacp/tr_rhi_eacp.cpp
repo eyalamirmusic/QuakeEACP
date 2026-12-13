@@ -1295,7 +1295,7 @@ extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsign
     };
 
     auto& program = *backend.depthCopyProgram;
-    program.source = *source;
+    program.plane = *source;
 
     // the whole plane: neither the viewport nor the scissor cuts it
     backend.pass->setViewport(

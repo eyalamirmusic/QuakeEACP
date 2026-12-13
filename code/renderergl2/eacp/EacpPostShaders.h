@@ -217,15 +217,15 @@ struct DepthCopyProgram final : ShaderProgram
 
         setPosition(float4(position, 0.0f, 1.0f));
 
-        auto depth = sample(source, varying(texcoord));
+        auto depth = sample(plane, varying(texcoord));
 
         setFragmentDepth(depth);
         setFragment(float4(depth, 0.0f, 0.0f, 1.0f)); // no colour is written
     }
 
-    Uniform<TextureDepth2D> source;
+    Uniform<TextureDepth2D> plane; // the source target
 
-    EACP_SHADER(source)
+    EACP_SHADER(plane)
 };
 
 // shadowmask_vp.glsl / shadowmask_fp.glsl (5e): the sun's screen-space shadow
