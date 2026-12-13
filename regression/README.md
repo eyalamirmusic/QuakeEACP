@@ -60,6 +60,7 @@ pwsh regression\gate.ps1 compare before after --perceptual
 pwsh regression\gate.ps1 capture van --profile vanilla       # renderergl1
 pwsh regression\gate.ps1 capture show --profile showcase     # gl2 + sun, SSAO, cubemaps, normal/parallax
 pwsh regression\gate.ps1 capture canary --set r_lightmap 1   # extra cvars
+pwsh regression\gate.ps1 capture sun --set r_forceSun 1      # sun shadows (the demo maps have no q3gl2_sun)
 pwsh regression\gate.ps1 menu gl                              # main menu + console, ioquake3.exe
 pwsh regression\gate.ps1 menu eacp --exe ioquake3-eacp.exe    # the same from the eacp exe
 pwsh regression\gate.ps1 compare gl\menu eacp\menu --perceptual

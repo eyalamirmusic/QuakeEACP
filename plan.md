@@ -7,30 +7,31 @@ GPU) and [MakeASound](https://github.com/eyalamirmusic/MakeASound) (audio device
 I/O). The template is the dhewm3 port: `git -C ~/Code/dhewm3 show 1b8e61d^:plan.md`.
 
 **Status (December 2026): work is paused here, at a stopping point.** Phases 0–4
-and 5a–5d are done: the CMake build with eacp and MakeASound (0), the regression
+and 5a–5e are done: the CMake build with eacp and MakeASound (0), the regression
 gate (1), the renderer seam under renderergl2 (2), the software mixer on MakeASound
 (3), `ioquake3-eacp` on the eacp host (4), and renderergl2 on an eacp RHI: frame,
 2D, menu and console (5a), the world with fogpass and dlights (5b), GPU MD3/IQM
-animation, flares through occlusion queries, `ForwardDlight` and portals (5c), and
-the HDR pipeline with MSAA, auto-exposure, the tonemap and GPU mips (5d). All of it
-is verified on Windows (D3D12), macOS (Metal, on `macbook`) and Linux (Vulkan), with
-`regression/gate.ps1` and its POSIX twin `regression/gate.sh` (Phase 5, "Integration
-of 5c/5d (cross-platform)"). Early Phase 7: the null renderer and `ioq3ded` build
-and run on Linux and macOS, which have the G10 fallback timer. Everything is on
-`main`; no branch holds unmerged work. eacp is pinned to `43de65c4`
-(`cmake/Eacp.cmake`).
+animation, flares through occlusion queries, `ForwardDlight` and portals (5c), the
+HDR pipeline with MSAA, auto-exposure, the tonemap and GPU mips (5d), and sun
+shadows: cascades with depth clamp, the shadow mask and lightall's sun (5e). All of
+it is verified on Windows (D3D12), macOS (Metal, on `macbook`) and Linux (Vulkan),
+with `regression/gate.ps1` and its POSIX twin `regression/gate.sh` (Phase 5,
+"Integration of 5c/5d (cross-platform)" and "Acceptance (5e)"). Early Phase 7: the
+null renderer and `ioq3ded` build and run on Linux and macOS, which have the G10
+fallback timer. 5e is on branch `phase5e` (pushed, not merged into `main`);
+everything before it is on `main`. eacp is pinned to `43de65c4`
+(`cmake/Eacp.cmake`); 5e needed no eacp change.
 
 **Where to resume.**
 
 - **Next steps, in order:**
-  1. **5e, sun shadows:** depth-only targets through a dummy colour target per
-     shadow map (G40, as GL's FBOs do), depth clamp (G1: in the `shadowfill`
-     vertex shader, or an eacp `depthClamp`), then `shadowfill` and `shadowmask`
-     (`sampleCompare`), and lift the forced `r_forceSun 0`.
+  1. Merge `phase5e` into `main` (5e, sun shadows, is done; see "As built (notes
+     from 5e)").
   2. **5f:** SSAO, cubemaps (G6, G13), pshadows, sun rays, bokeh, greyscale; also
-     `r_dlightMode 2` (G31) and the two placeholders 5d left: the MSAA depth
-     resolve (skipped) and `RHI_CopyFramebufferToTexture`'s depth copy (a no-op),
-     which SSAO and the sun's mask read.
+     `r_dlightMode 2` (G31, with `shadowfill`) and the sun's depth blur
+     (`r_shadowBlur`, forced 0: SSAO's `depthBlur` programs). The depth SSAO reads
+     is there since 5e (the MSAA depth resolve and the direct-to-window depth
+     copy, `QEacpR_CopyDepth`).
   3. **5g** vanilla mode, then **Phase 6** (removal), then the rest of **Phase 7**
      (web, CI, the "Not verified yet" list).
 - **Loose ends:**
@@ -45,6 +46,9 @@ and run on Linux and macOS, which have the G10 fallback timer. Everything is on
   - G16: no uncapped mode, so `timedemo` and benchmarks are capped at the display
     rate.
   - The proposed eacp issues (§5) are not filed yet.
+  - 5e was run with the engine's default sun (`r_forceSun 1`) only, on the demo
+    maps (none has a `q3gl2_sun`); its variants (`r_sunlightMode 2`,
+    `r_shadowFilter 2`, `r_shadowCascadeZFar 0`) on D3D12 only. G53, G54.
 - **Machines and data.** How to run the gate is in `regression/README.md` (Windows,
   macOS/Linux, targeted scenes, the headless KWin). Where:
   - Windows: build on `ssh win` in `C:\Code\QuakeEACP` with
@@ -791,16 +795,21 @@ captures):
   `colorWriteMask::none`, `calclevels4x` auto-exposure, tonemap, gamma and overbright
   in the final blit, screenshots and `video` through `Texture::read`. **Acceptance:**
   default-profile perceptual match. The eacp hash gate is stable.
-- **5e: sun shadows (next).** Four cascades into a depth array or four depth targets,
-  `shadowfill`, `shadowmask` with `sampleCompare`, depth blur, `VPF_DEPTHCLAMP` (gap
-  G1).
+- **5e: sun shadows (done, on D3D12, Metal and Vulkan; see "As built (notes from
+  5e)" below).** Four depth targets (the engine's own four FBOs, each with its
+  dummy colour target), `shadowmask` with `sampleCompare`, `VPF_DEPTHCLAMP` (gap
+  G1) in the generic program, and lightall's sun. Not `shadowfill` (it draws only
+  `r_dlightMode 2`'s cube views, G31) nor the depth blur (`r_shadowBlur`, off by
+  default: SSAO's programs, 5f).
 - **5f: SSAO, cubemaps, pshadows, post FX.** SSAO at quarter resolution with blurs.
   Cubemap capture into a cube render target with per-face passes and
   `generateMipmaps` (not sRGB on D3D12, not on WebGPU), used by `lightall` with box
   parallax (watch the 8-slot texture+sampler budget, G13). Pshadows, sun rays (an
   occlusion query; none on WebGPU, G14), bokeh and greyscale. Also `r_dlightMode 2`
-  (G31), the MSAA depth resolve and `RHI_CopyFramebufferToTexture`'s depth copy
-  (5d placeholders).
+  (G31, with `shadowfill`) and the sun's depth blur (`r_shadowBlur`, the
+  `depthBlur` programs SSAO shares). The MSAA depth resolve and
+  `RHI_CopyFramebufferToTexture`'s depth copy, which SSAO reads too, are done
+  (5e).
 - **5g: vanilla mode.** `r_vanilla 1` is a cvar preset on the same backend: no HDR,
   tonemap, normal/spec maps, prepass, SSAO or cubemaps, Q3 overbright and gamma in
   the final blit, and gl1's texture filtering. **Acceptance:** a perceptual match
@@ -1295,6 +1304,113 @@ r_postProcess 0` throughout):**
 - **No backend-specific fixes were needed** in `code/renderergl2/eacp/` beyond the
   merge itself (the key layout and the flare probes on the bound target).
 
+**As built (notes from 5e; built on branch `phase5e`):**
+
+- **What the sun is in renderergl2.** With `r_sunlightMode 1` (the default) and a
+  sun (a map's `q3gl2_sun`, or `r_forceSun 1`, now no longer forced off), the main
+  view (`VPF_USESUNLIGHT`) is preceded by up to four cascade views
+  (`R_RenderSunShadowMaps`: `VPF_DEPTHSHADOW | VPF_DEPTHCLAMP | VPF_ORTHOGRAPHIC`)
+  into `tr.sunShadowFbo[0..3]`, whose depth is `tr.sunShadowDepthImage[]`
+  (`r_shadowMapSize` 1024; the last cascade is redrawn only when the sun moves).
+  Those views are **only a depth fill**, drawn by the generic programs (unlit
+  lightall included) with a colour mask of none, as the 5d prepass; `shadowfill`
+  (`tr.shadowmapShader`) is not involved: it draws only the `VPF_SHADOWMAP` cube
+  views of `r_dlightMode 2` (G31), so it is not written. After the main view's
+  prepass, `shadowmask` draws the screen-space mask into `tr.screenShadowFbo`
+  from the view's depth and the cascades, and lit lightall (`LIGHTDEF_USE_SHADOWMAP`)
+  reads it at its own pixel.
+- **Depth clamp (G1).** `glRefConfig.depthClamp` is reported (GL 3.2 has it, so GL
+  draws the cascades with it; without it `R_RenderSunShadowMaps` would pull each
+  cascade's near plane 8192 units back, a different picture). `RHI_SetDepthClamp`
+  is tracked, and generic draws while it is on get `QEACP_GENERIC_DEPTHCLAMP`: the
+  vertex leaves at clip z = w/2 (inside eacp's [0, w], so neither plane clips it),
+  (z, w) is interpolated, and the fragment writes `clamp(z / w, 0, 1)` with
+  `setFragmentDepth`. Both are perspective-correct, so the ratio is the depth the
+  rasteriser would have made, clamped: GL's depth clamp exactly. No eacp change.
+- **Depth planes that are read (G40).** A target holding a depth image's plane
+  (5d's `depthOwner`: the sun FBOs' dummy RGBA8 renderbuffers, `tr.renderImage`
+  for `tr.renderDepthImage`) or a depth renderbuffer (the MSAA `tr.renderFbo`) is
+  made with `sampleableDepth` (`QEacpR_TextureDefineTarget`'s new argument; a
+  multisampled one only where `Device::supportsMultisampledSampleableDepth`, and
+  eacp then resolves its depth into a single-sampled twin each pass). The frame
+  target is always sampleable. A depth image no FBO draws into
+  (`tr.renderDepthImage` with `r_hdr 0`) gets a plane of its own: its slot as an
+  RGBA8 target whose colour nothing reads, as GL's depth-only FBOs carry a dummy
+  colour buffer.
+- **Depth copies** (`QEacpR_CopyDepth`, `DepthCopyProgram`): a full-plane quad that
+  samples the source plane (`Uniform<TextureDepth2D>`, nearest) and writes it as
+  the fragment's depth into the bound target's plane (colour mask none, depth
+  `Always`, the plane cleared rather than loaded on the way in). Two callers, both
+  5d placeholders: `RHI_BlitFramebuffer` with `GL_DEPTH_BUFFER_BIT` (the MSAA
+  depth resolve, `tr.renderFbo` into `tr.msaaResolveFbo` after the prepass) and
+  `RHI_CopyFramebufferToTexture` of a depth image (the prepass on the window with
+  `r_hdr 0` and no MSAA, into `tr.renderDepthImage`). Both are skipped when
+  nothing will read the depth (no sun on the view, no SSAO), so the default
+  profile without a sun draws nothing new.
+- **`shadowmask`** (`ShadowMaskProgram` in `EacpPostShaders.h`, program 7,
+  recognised by address): the view's depth on `TB_COLORMAP` and the cascades on
+  `TB_SHADOWMAP..4` become `qeacpDraw_t::depthTextures` (the targets holding their
+  planes), the four `sunShadowMvp`s (GL clip space, as the GLSL reads them; the
+  stored depths are GL's window depth since the C half's clip z is [0, 1]), and
+  the view vectors from the uniform cache. Variant bits: `r_shadowFilter` 1 and 2
+  (3 and 9 PCF taps rotated per pixel) and cascades (`r_shadowCascadeZFar` != 0,
+  else one map, cascade 3's). Depth planes are sampled at (s, 1 - t) of GL's
+  coordinates (a target's row 0 is GL's top row). The cascade choice is selects,
+  not branches, so the comparison samples stay in uniform control flow. Five
+  depth textures, no other: inside G13's 8.
+- **Lightall's sun** (`QEACP_LIGHTALL_SHADOWMAP`, and `PRIMARYLIGHT` for
+  `r_sunlightMode 2`): the mask read at `fragmentCoordinate / vid size` (no flip:
+  the mask and the fragment are both eacp rows), times `N.L` to the sun;
+  `SHADOWMAP_MODULATE` darkens the light down to `u_PrimaryLightAmbient`, and the
+  sun's own specular (plus its diffuse with the primary light) is added, as
+  `lightall_fp.glsl`. Not with fast light (GL's program has no sun there either).
+  A sixth texture, linear-clamp as the lightmap.
+- **Variant masks and keys:** generic 6 bits (`0x3f`), lightall 15 (`0x7fff`),
+  shadowmask 3 with fixed sampling; all inside the key's 16 variant bits.
+- **Forced off, still:** `r_shadowBlur 0` (its `depthBlur` programs and
+  `tr.hdrDepthImage` are SSAO's, 5f), next to 5d's `r_ssao 0`, `r_cubeMapping 0`,
+  `r_drawSunRays 0`.
+
+**Acceptance (5e)**, every frame of the gate demo (`r_gateCaptureEvery 1`,
+`--perceptual`); the stock demo maps have no `q3gl2_sun`, so the sun is
+`r_forceSun 1` (the engine's default sun, as the `showcase` profile sets). With
+it the picture moves a lot (GL with the sun against eacp without: mean 15.8, 93%
+of pixels), and the shadows land where GL's do:
+
+- **Windows** (`win` build, `win-desktop` RTX 5070 Ti, D3D12; captures `p5e-*` in
+  `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\`, GL references `p5e-gl-sun*`):
+  - Sun, default profile (HDR), GL against eacp: average mean diff **0.022**,
+    2.12% of pixels differing, worst frame mean 0.25 (frame 392; frames 384-395
+    and 194-196, about 9% of pixels by a little: shadow edges), worst max 176.
+  - Sun, `r_hdr 0 r_postProcess 0` (the window's depth copied into
+    `tr.renderDepthImage`): **0.018**, 1.59%, worst frame 0.23 (392), max 164.
+  - Sun with MSAA (`r_ext_framebuffer_multisample 4`, the MSAA depth resolve):
+    **0.110**, 3.29%, worst 0.45 (392), max 245 (without the sun MSAA is 0.085
+    against GL, so the sun adds about what it adds without MSAA).
+  - eacp hash gate: two cold sun runs 800/800 identical; the default profile and
+    `r_hdr 0 r_postProcess 0` without a sun are 800/800 identical to `main`'s
+    captures (`p5e-base-eacp*`): nothing changes where there is no sun.
+- **macOS** (`macbook`, M5 Max, Metal; GL is the SDL `ioquake3.app` there;
+  `p5e-mac-*`): sun GL against Metal **0.017** (1.12%, worst 0.21 at 392), LDR
+  sun 0.013 (0.91%), MSAA sun 0.103 (2.39%); without the sun 0.002 (HDR) and
+  0.000 (LDR), as at the 5c/5d integration; two sun runs 800/800 identical.
+- **Linux** (`linux`, M1 Max, Vulkan, headless KWin; the GL reference is
+  macOS's; `p5e-vk-*`): sun GL against Vulkan **0.020** (1.17%, worst 0.25 at
+  392), LDR sun 0.017 (0.99%), MSAA sun 0.104 (2.32%); without the sun 0.004
+  (HDR) and 0.003 (LDR), as at the integration; Vulkan against Metal with the
+  sun 0.007 (0.35%); two sun runs 800/800 identical.
+- **Variants** (D3D12, GL against eacp, sun on): `r_sunlightMode 2` (the
+  primary-light variant: the sun's diffuse in lightall too; it moves GL's own
+  picture by 18.0 against mode 1) **0.024**; `r_shadowFilter 2` (nine taps)
+  **0.017**; `r_shadowCascadeZFar 0` (one map, cascade 3's) **0.075**, worst 0.72
+  at frames 358-363 (a bot close to the camera: self-shadowing speckle on the one
+  coarse map, up to 25% of pixels by a level or two, the same picture to the eye).
+- **Why it is not closer** (G53): the differences are a level or two along
+  shadow edges, and the view weapon in the frames where the player stands on an
+  edge. On D3D12 neither the PCF rotation (`r_shadowFilter 0`: 0.019) nor depth
+  precision (D32F planes against GL's D24; emulating D24 in the shaders changed
+  nothing measurable) accounts for it.
+
 ### Phase 6: removal
 
 All of this happens once the eacp build passes the default, showcase and vanilla
@@ -1512,7 +1628,7 @@ are as of when they were found. G25–G29, G33–G39 and G41–G49 are unused. G
 
 | # | Gap / risk | Status | Where it bites | Workaround |
 | --- | --- | --- | --- | --- |
-| G1 | **Depth clamp** has no pipeline field | **open** on all backends (D3D12 hard-codes `DepthClipEnable=TRUE`) | sun shadow cascades (`VPF_DEPTHCLAMP`) | Clamp z in the `shadowfill` vertex shader / pancake to the near plane, or add `RenderPipelineDescriptor::depthClamp` (Metal `setDepthClipMode`, D3D12 `DepthClipEnable=FALSE`, Vulkan `depthClampEnable`) |
+| G1 | **Depth clamp** has no pipeline field | **workaround** (5e); open in eacp on all backends (D3D12 hard-codes `DepthClipEnable=TRUE`) | sun shadow cascades (`VPF_DEPTHCLAMP`): their depth fill, drawn by the generic program (not `shadowfill`, which is `r_dlightMode 2`'s) | 5e: `QEACP_GENERIC_DEPTHCLAMP` while `RHI_SetDepthClamp` is on: the vertex goes out at clip z = w/2 (never near- or far-clipped) and the fragment writes `clamp(z/w, 0, 1)` from an interpolated (z, w), which is exactly GL's clamp; it costs early depth testing on those draws and would lose a polygon offset (the depth fill draws none). eacp: `RenderPipelineDescriptor::depthClamp` (Metal `setDepthClipMode`, D3D12 `DepthClipEnable=FALSE`, Vulkan `depthClampEnable`) |
 | G2 | **Wireframe** (`GLS_POLYMODE_LINE`) | **open** (fill mode hard-coded; WebGPU has no polygon mode) | `r_showtris`, debug only | Cut, or line topology |
 | G3 | **RGTC/BC4/BC5** | **closed** (BC4/BC5 added) | `r_ext_compressed_textures` normal maps | — |
 | G4 | **Many small streaming uploads per frame.** Q3 flushes `tess` per shader change (thousands of draws). | **addressed** (`StreamingBuffers` on the D3D12 upload heap; dhewm3 gap 28 closed) | the VAO cache, 2D | Measure early on `win`. |
@@ -1537,12 +1653,14 @@ are as of when they were found. G25–G29, G33–G39 and G41–G49 are unused. G
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**, partly closed in 5d: `GL_RGBA16F`/`GL_RGB16F` are `RGBA16Float` and `GL_R32F` `R32Float`; the RHI still converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload, and `GL_RGBA16` (HDR `.hdr` lightmaps, absent from retail data) to RGBA8 | memory, and 16-bit images | Map `GL_R8`/`GL_RG8`/`GL_RGBA16` to eacp formats when content needs them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
-| G31 | **`r_dlightMode 2` (dlight cube shadow maps)** is not drawn by the eacp backend (found in 5c) | **open**, ours (not eacp's) | shadowed dlights: `R_RenderDlightCubemaps` renders 6 views per dlight into cube FBOs | The eacp backend latches it to 1 with a warning. Needs cube render targets (G6) on top of 5d's FBO path, with 5f |
+| G31 | **`r_dlightMode 2` (dlight cube shadow maps)** is not drawn by the eacp backend (found in 5c) | **open**, ours (not eacp's) | shadowed dlights: `R_RenderDlightCubemaps` renders 6 views per dlight into cube FBOs | The eacp backend latches it to 1 with a warning. Needs cube render targets (G6) on top of 5d's FBO path, with 5f, and `shadowfill` (`tr.shadowmapShader`, drawn only for these `VPF_SHADOWMAP` views; 5e's sun does not use it) |
 | G32 | **Flare occlusion costs a wait per view** (found in 5c) | **open**, ours | `r_flares 1`: `QEacpR_TestDepths` flushes the frame and waits for the query results, as the GL readback stalled | Read the previous frame's results instead (a frame of latency, as Quake3e does), at the cost of the gate's determinism (R8) |
-| G40 | **No depth-only render target** (found in 5d): a depth plane belongs to a colour target (`TextureDescriptor::depth`; `DepthTarget` names another target's plane) | **open**, not needed by 5d | the sun's four shadow maps and the projected shadows (5e/5f): GL's FBOs there carry a dummy RGBA8 colour renderbuffer anyway (the engine's own FIXME), so the same works here at the same cost; sampling the plane needs `sampleableDepth` | A colour target per shadow map, as GL does; or eacp: a depth-only texture kind |
+| G40 | **No depth-only render target** (found in 5d): a depth plane belongs to a colour target (`TextureDescriptor::depth`; `DepthTarget` names another target's plane) | **workaround** (5e), as GL does | the sun's four shadow maps and the projected shadows (5e/5f): GL's FBOs there carry a dummy RGBA8 colour renderbuffer anyway (the engine's own FIXME), so the same works here at the same cost | 5e: the dummy renderbuffer is the target owning the shadow map's plane (5d's `depthOwner`), made with `sampleableDepth`; a depth image no FBO draws into (`tr.renderDepthImage` with `r_hdr 0`) is its own slot as an RGBA8 target whose colour nothing reads. eacp: a depth-only texture kind would save the colour plane |
 | G50 | **Wayland: a `Window::setSize` right after the window maps does not stick** (found running 5b on Vulkan, under a headless KWin) | **workaround** | `GLimp_Init` resizes the 2560x1440 window to the mode (640x480); the window keeps its old size until a second request. Likely a configure that still names the old size, which `WaylandWindow::configure` takes as the floating size (not traced further). The host's resize check then ran a `vid_restart` mid-timedemo | `IN_Frame` asks for the mode's size again with a fixed `r_mode` instead of restarting (only `r_mode -2` restarts). eacp: ignore a configure size older than the client's last `setSize` for a floating window, or let `setSize` win (eacp issue 22) |
 | G51 | **Captures differ between arm64 and x86_64 whatever the renderer** (found running 5b on Metal and Vulkan) | **open, by nature** | perceptual comparisons against the Windows captures: frames 356-366 of the gate demo show a bot in a different animation pose (worst mean 6.5), GL against GL as much as Metal/Vulkan against D3D12 | Compare backends within one architecture (macOS GL is the reference for Metal and Vulkan), or read the 356-366 window as known. The cause (the QVM interpreter on arm64 against the x86_64 JIT, or libm) is not investigated |
 | G52 | **Scene captures (`gate scene`) are not repeatable with HDR on** (found integrating 5c/5d) | **open**, gate method (not a renderer bug) | `RB_ToneMap` recomputes the target levels only every 6th `tr.frameCount`, and the count at a scene's capture depends on how many frames the map load drew, so two runs of one exe can tonemap with different levels: the `portal` scene (a bright animated portal) moved 3-10 in mean between runs of the same exe on D3D12 and Vulkan, `md3lerp` 0.27 on Metal. On Metal (only), a run also sometimes lands one fixed-time frame off, shifting time-animated shaders (the torch, the portal's lights) by the same amount, even with `r_autoExposure 0` | Compare scenes with `--set r_autoExposure 0` (then the same exe is repeatable, and GL against eacp is 0.002-0.005), and read a Metal GL-against-eacp scene diff of about 0.27 as this; the timedemo gate is unaffected (cold start, frames by snapshot). A fix: a scene autoexec that pins the levels phase, or the Metal host's frame stepping (G10/G21) looked at |
+| G53 | **Sun shadow edges differ from GL's by a level or two** (found in 5e) | **open, by nature** (not a bug found) | `r_forceSun 1` GL against eacp: 0.017-0.022 average mean against 0.002-0.007 without the sun; the worst frames (194-196, 384-395, about 9% of pixels) are shadow edges and, when the player stands on an edge, the whole view weapon (its mask is one point a few units ahead of the eye, so it takes one edge value) | Measured on D3D12: not the PCF rotation (`r_shadowFilter 0` gives 0.019 against 0.022) and not depth precision (eacp's depth planes are 32-bit float on every backend, GL's 24-bit fixed; quantising the cascades, the reference and the view's depth to 24 bits changed nothing measurable, so it was not kept). Left: the hardware comparison filter's sub-texel weights and rounding, which differ between APIs as between drivers |
+| G54 | **A depth copy is a draw** (found in 5e) | **open**, ours; eacp has no depth blit or copy | the MSAA depth resolve and the direct-to-window depth copy (`QEacpR_CopyDepth`): a pass with a full-plane quad writing fragment depth, only when the view's depth is read (sun, SSAO); and the frame target is always `sampleableDepth`, which on D3D12 is a typeless resource and a pair of barriers per pass that attaches it | Make the frame target sampleable only when `r_hdr 0` without MSAA has a sun (a redefinition, as targets are now); eacp: `Frame::copyDepth` (and a depth resolve), which D3D12 and Vulkan have natively |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
