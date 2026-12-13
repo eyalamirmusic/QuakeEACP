@@ -6,24 +6,56 @@ Moving ioquake3 (fork `eyalamirmusic/QuakeEACP`, upstream `ioquake/ioq3`, mapped
 GPU) and [MakeASound](https://github.com/eyalamirmusic/MakeASound) (audio device
 I/O). The template is the dhewm3 port: `git -C ~/Code/dhewm3 show 1b8e61d^:plan.md`.
 
-**Status: Phases 0–4 are done on Windows** (`win`, `win-desktop`): the CMake build
-with eacp and MakeASound (0), the regression gate (1), the renderer seam under
-renderergl2 at a 100% identical gate (2), the software mixer on MakeASound for both
-executables (3), and `ioquake3-eacp` on the eacp host with a null renderer (4).
-Phases 5a (renderergl2 on an eacp RHI: frame, 2D, menu and console) and 5b (the
-world, LDR, with fogpass and dlights) are done on Windows (D3D12). 5a's menu and
-console also render on Metal (macOS) and Vulkan (Linux), and so does 5b's world
-(Phase 5, "5b on Metal and Vulkan"; `regression/gate.sh` is the POSIX gate). Early Phase 7: the null-renderer `ioquake3-eacp` and `ioq3ded`
-build and run on Linux (aarch64, Vulkan/Wayland) and macOS (Metal `.app`, native or
-universal), and the macOS/Linux hosts have the G10 fallback timer (see Phase 7's
-as-built note). All of that is on `main`. Phase 5c (GPU vertex animation, IQM skinning, flares through
-occlusion queries, `ForwardDlight`, the portal check; see "As built (notes from
-5c)") and 5d (the HDR pipeline: FBOs on eacp render targets, the RGBA16F render FBO,
-MSAA, the depth prepass, auto-exposure and the tonemap, GPU mips, screenshots and
-`video` from render targets; see "As built (notes from 5d)") are done on D3D12, and
-merged with 5b's Metal/Vulkan work on branch `phase5-int2` (see "Integration of
-5c/5d (cross-platform)"). Next: 5e (sun shadows) and 5f (SSAO, cubemaps, pshadows,
-post FX).
+**Status (December 2026): work is paused here, at a stopping point.** Phases 0–4
+and 5a–5d are done: the CMake build with eacp and MakeASound (0), the regression
+gate (1), the renderer seam under renderergl2 (2), the software mixer on MakeASound
+(3), `ioquake3-eacp` on the eacp host (4), and renderergl2 on an eacp RHI: frame,
+2D, menu and console (5a), the world with fogpass and dlights (5b), GPU MD3/IQM
+animation, flares through occlusion queries, `ForwardDlight` and portals (5c), and
+the HDR pipeline with MSAA, auto-exposure, the tonemap and GPU mips (5d). All of it
+is verified on Windows (D3D12), macOS (Metal, on `macbook`) and Linux (Vulkan), with
+`regression/gate.ps1` and its POSIX twin `regression/gate.sh` (Phase 5, "Integration
+of 5c/5d (cross-platform)"). Early Phase 7: the null renderer and `ioq3ded` build
+and run on Linux and macOS, which have the G10 fallback timer. Everything is on
+`main`; no branch holds unmerged work. eacp is pinned to `43de65c4`
+(`cmake/Eacp.cmake`).
+
+**Where to resume.**
+
+- **Next steps, in order:**
+  1. **5e, sun shadows:** depth-only targets through a dummy colour target per
+     shadow map (G40, as GL's FBOs do), depth clamp (G1: in the `shadowfill`
+     vertex shader, or an eacp `depthClamp`), then `shadowfill` and `shadowmask`
+     (`sampleCompare`), and lift the forced `r_forceSun 0`.
+  2. **5f:** SSAO, cubemaps (G6, G13), pshadows, sun rays, bokeh, greyscale; also
+     `r_dlightMode 2` (G31) and the two placeholders 5d left: the MSAA depth
+     resolve (skipped) and `RHI_CopyFramebufferToTexture`'s depth copy (a no-op),
+     which SSAO and the sun's mask read.
+  3. **5g** vanilla mode, then **Phase 6** (removal), then the rest of **Phase 7**
+     (web, CI, the "Not verified yet" list).
+- **Loose ends:**
+  - G51: arm64 and x86_64 captures differ in a bot's pose (frames 356-366); the
+    cause (QVM interpreter against JIT, or libm) is not investigated.
+  - G52: scene captures need `r_autoExposure 0`; the cause of Metal's occasional
+    one-fixed-time-frame offset is not found.
+  - One scene run exited early without an explanation and was not reproduced.
+  - Linux X11 never ran (Wayland only); the `showcase` and `vanilla` profiles have
+    not been run on macOS or Linux; a real minimise/occlusion on macOS is untested
+    (G10); mirrors are untested (no mirror in the demo maps).
+  - G16: no uncapped mode, so `timedemo` and benchmarks are capped at the display
+    rate.
+  - The proposed eacp issues (§5) are not filed yet.
+- **Machines and data.** How to run the gate is in `regression/README.md` (Windows,
+  macOS/Linux, targeted scenes, the headless KWin). Where:
+  - Windows: build on `ssh win` in `C:\Code\QuakeEACP` with
+    `C:\Build\QuakeEACP\gate-build.bat`; anything graphical (the gate) on `ssh
+    win-desktop`. Captures and references in
+    `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\`.
+  - macOS: build and test only on `macbook`, `~/Code/QuakeEACP/build`.
+  - Linux: `ssh linux`, `~/Code/QuakeEACP/build`; when the KDE session is locked,
+    run under a headless `kwin_wayland --virtual --no-lockscreen`.
+  - Data: the Q3A demo pak in `~/Data/q3demo` (`C:\Data\q3demo`), the `iqm`
+    scene's model in `~/Data/QuakeEACP-assets/mrfixit` (CC-BY-NC, not committed).
 
 **Decided going in (from the brief):**
 
@@ -743,8 +775,8 @@ captures):
   tcGen/tcMod/deform/rgbGen/alphaGen as EDSL helpers, alpha test via `u_AlphaTest` →
   `discard`. **Acceptance:** `r_hdr 0 r_postProcess 0` frames match GL perceptually
   on the whole demo.
-- **5c: models, the rest of dlights (done on D3D12; see "As built (notes from
-  5c)" below).** (`fogpass` and `dlight` landed in 5b.) MD3
+- **5c: models, the rest of dlights (done, on D3D12, Metal and Vulkan; see "As
+  built (notes from 5c)" and "Integration of 5c/5d (cross-platform)" below).** (`fogpass` and `dlight` landed in 5b.) MD3
   vertex animation on the GPU (5b lerps on the CPU while gathering; two position
   streams: the EDSL has per-vertex slot 0 only, so read the second frame from an
   `InputBuffer` by `vertexId` or hand-write the `VertexLayout`, G12), MDR/IQM bone
@@ -753,19 +785,22 @@ captures):
   through an occlusion query instead of the depth readback (none on WebGPU, G14), and
   a check of 5b's portals and mirrors (`R_MirrorViewBySurface` views), which the 5b
   acceptance did not exercise.
-- **5d: HDR pipeline (done on D3D12; see "As built (notes from 5d)" below).**
+- **5d: HDR pipeline (done, on D3D12, Metal and Vulkan; see "As built (notes from
+  5d)" and "Integration of 5c/5d (cross-platform)" below).**
   `renderFbo` RGBA16F, MSAA + resolve, the depth prepass with
   `colorWriteMask::none`, `calclevels4x` auto-exposure, tonemap, gamma and overbright
   in the final blit, screenshots and `video` through `Texture::read`. **Acceptance:**
   default-profile perceptual match. The eacp hash gate is stable.
-- **5e: sun shadows.** Four cascades into a depth array or four depth targets,
+- **5e: sun shadows (next).** Four cascades into a depth array or four depth targets,
   `shadowfill`, `shadowmask` with `sampleCompare`, depth blur, `VPF_DEPTHCLAMP` (gap
   G1).
 - **5f: SSAO, cubemaps, pshadows, post FX.** SSAO at quarter resolution with blurs.
   Cubemap capture into a cube render target with per-face passes and
   `generateMipmaps` (not sRGB on D3D12, not on WebGPU), used by `lightall` with box
   parallax (watch the 8-slot texture+sampler budget, G13). Pshadows, sun rays (an
-  occlusion query; none on WebGPU, G14), bokeh and greyscale.
+  occlusion query; none on WebGPU, G14), bokeh and greyscale. Also `r_dlightMode 2`
+  (G31), the MSAA depth resolve and `RHI_CopyFramebufferToTexture`'s depth copy
+  (5d placeholders).
 - **5g: vanilla mode.** `r_vanilla 1` is a cvar preset on the same backend: no HDR,
   tonemap, normal/spec maps, prepass, SSAO or cubemaps, Q3 overbright and gamma in
   the final blit, and gl1's texture filtering. **Acceptance:** a perceptual match
@@ -960,8 +995,8 @@ r_gateCaptureEvery 1`, captured with the new `regression/gate.sh` (the POSIX
 twin of `gate.ps1`; its `compare --perceptual` gives exactly `gate.ps1`'s
 numbers on `p5b-eacp1` against `p5b-gl`: 0.200, 18.22%, worst max 201,
 10/419/371). The demo is the Q3A demo pak's q3dm7 everywhere, so the Windows
-captures (`p5b-gl`, `p5b-eacp1` on `win`) compare directly. Branch
-`phase5b-unix`.
+captures (`p5b-gl`, `p5b-eacp1` on `win`) compare directly. Built on branch
+`phase5b-unix`, since merged.
 
 - **macOS** (built and run on `macbook`: M5 Max, Metal, a `QEACP_PLATFORM=BOTH`
   build, screen locked, which Metal does not mind): two captures 800/800
@@ -1017,7 +1052,7 @@ captures (`p5b-gl`, `p5b-eacp1` on `win`) compare directly. Branch
   is shared), Metal on studio (all macOS work ran on `macbook`), an unlocked
   KDE session on Linux, X11.
 
-**As built (notes from 5d, on top of 5b; branch `phase5d`):**
+**As built (notes from 5d, on top of 5b; built on branch `phase5d`, since merged):**
 
 - **Capabilities.** `glRefConfig` now reports FBOs, blits, multisampling (when the
   device has 2, 4 or 8 samples), float textures and `maxRenderbufferSize` 16384,
@@ -1083,8 +1118,8 @@ captures (`p5b-gl`, `p5b-eacp1` on `win`) compare directly. Branch
   `tr.renderFbo` (RGBA16F) is bound and read it, as on GL; the gate reads the
   frame target after `RB_PresentToScreen`. Two screenshots in one frame write one
   file (the engine's static file name in `R_TakeScreenshot`, GL too).
-- **Not done (later steps):** depth readback (flares, occlusion queries: 5c),
-  depth-only targets, depth clamp and the shadow programs (5e, G1, G40), cube
+- **Not done (later steps):** depth readback (flares: done in 5c with occlusion
+  queries), depth-only targets, depth clamp and the shadow programs (5e, G1, G40), cube
   targets, SSAO, sun rays, bokeh, greyscale (`tr.greyscaleShader` is skipped, so
   `r_greyscale` shows nothing changed) (5f). The `RHI_CopyFramebufferToTexture`
   depth copy (direct-to-window prepass, read only by SSAO and the sun's mask) is a
@@ -1199,7 +1234,7 @@ r_postProcess 0` throughout):**
   matches.
 
 **Integration of 5c/5d (cross-platform)** (branch `phase5-int2`: `main` +
-`phase5b-unix` + `phase5d` + `phase5c`):
+`phase5b-unix` + `phase5d` + `phase5c`, merged into `main`):
 
 - **Merge.** The pipeline key is now: bits 0-18 `GLS_*`, 20-22 the program's low
   bits, 23-24 sampling, 25-26 cull, 27 polygon offset, 28-31 colour mask, 32-47
@@ -1472,7 +1507,8 @@ The 75 uniforms become a per-family uniform struct, filled from the existing
 
 Numbered `G#` so eacp issues can refer to them. G1–G15 are from an audit of eacp
 `origin/develop` @ `4c42f99e`; G16 on were found during the port, and their statuses
-are as of when they were found. G25–G29 are unused.
+are as of when they were found. G25–G29, G33–G39 and G41–G49 are unused. Gaps marked
+"ours" are in this port, not eacp, and have no eacp issue.
 
 | # | Gap / risk | Status | Where it bites | Workaround |
 | --- | --- | --- | --- | --- |
@@ -1501,7 +1537,7 @@ are as of when they were found. G25–G29 are unused.
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**, partly closed in 5d: `GL_RGBA16F`/`GL_RGB16F` are `RGBA16Float` and `GL_R32F` `R32Float`; the RHI still converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload, and `GL_RGBA16` (HDR `.hdr` lightmaps, absent from retail data) to RGBA8 | memory, and 16-bit images | Map `GL_R8`/`GL_RG8`/`GL_RGBA16` to eacp formats when content needs them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
-| G31 | **`r_dlightMode 2` (dlight cube shadow maps)** is not drawn by the eacp backend (found in 5c) | **open**, ours (not eacp's) | shadowed dlights: `R_RenderDlightCubemaps` renders 6 views per dlight into cube FBOs | The eacp backend latches it to 1 with a warning. Needs the FBO path (5d) and cube render targets (G6), with 5e/5f |
+| G31 | **`r_dlightMode 2` (dlight cube shadow maps)** is not drawn by the eacp backend (found in 5c) | **open**, ours (not eacp's) | shadowed dlights: `R_RenderDlightCubemaps` renders 6 views per dlight into cube FBOs | The eacp backend latches it to 1 with a warning. Needs cube render targets (G6) on top of 5d's FBO path, with 5f |
 | G32 | **Flare occlusion costs a wait per view** (found in 5c) | **open**, ours | `r_flares 1`: `QEacpR_TestDepths` flushes the frame and waits for the query results, as the GL readback stalled | Read the previous frame's results instead (a frame of latency, as Quake3e does), at the cost of the gate's determinism (R8) |
 | G40 | **No depth-only render target** (found in 5d): a depth plane belongs to a colour target (`TextureDescriptor::depth`; `DepthTarget` names another target's plane) | **open**, not needed by 5d | the sun's four shadow maps and the projected shadows (5e/5f): GL's FBOs there carry a dummy RGBA8 colour renderbuffer anyway (the engine's own FIXME), so the same works here at the same cost; sampling the plane needs `sampleableDepth` | A colour target per shadow map, as GL does; or eacp: a depth-only texture kind |
 | G50 | **Wayland: a `Window::setSize` right after the window maps does not stick** (found running 5b on Vulkan, under a headless KWin) | **workaround** | `GLimp_Init` resizes the 2560x1440 window to the mode (640x480); the window keeps its old size until a second request. Likely a configure that still names the old size, which `WaylandWindow::configure` takes as the floating size (not traced further). The host's resize check then ran a `vid_restart` mid-timedemo | `IN_Frame` asks for the mode's size again with a fixed `r_mode` instead of restarting (only `r_mode -2` restarts). eacp: ignore a configure size older than the client's last `setSize` for a floating window, or let `setSize` win (eacp issue 22) |
