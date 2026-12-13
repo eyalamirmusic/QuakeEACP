@@ -19,6 +19,12 @@ universal), and the macOS/Linux hosts have the G10 fallback timer (see Phase 7's
 as-built note). All of it is on `main`. Next are Phase 5c (GPU vertex animation, IQM
 bones, flares, `ForwardDlight`, the mirror/portal check) and 5d (the HDR pipeline).
 
+**5d (the HDR pipeline) is done on Windows (D3D12)** on branch `phase5d`: FBOs on eacp
+render targets, the RGBA16F render FBO, MSAA, the depth prepass, auto-exposure and
+the tonemap, GPU mips, screenshots and `video` from render targets. The default
+profile (HDR on) matches GL at an average mean diff of 0.007 over the whole demo. Not
+yet run on Metal or Vulkan.
+
 **Decided going in (from the brief):**
 
 - Base on ioq3 and port **renderergl2** to eacp's shader EDSL as the showcase: HDR,
@@ -745,7 +751,8 @@ captures):
   through an occlusion query instead of the depth readback (none on WebGPU, G14), and
   a check of 5b's portals and mirrors (`R_MirrorViewBySurface` views), which the 5b
   acceptance did not exercise. (5b on Metal and Vulkan: done, see below.)
-- **5d: HDR pipeline.** `renderFbo` RGBA16F, MSAA + resolve, the depth prepass with
+- **5d: HDR pipeline (done on D3D12; see "As built (notes from 5d)" below).**
+  `renderFbo` RGBA16F, MSAA + resolve, the depth prepass with
   `colorWriteMask::none`, `calclevels4x` auto-exposure, tonemap, gamma and overbright
   in the final blit, screenshots and `video` through `Texture::read`. **Acceptance:**
   default-profile perceptual match. The eacp hash gate is stable.
@@ -1008,6 +1015,106 @@ captures (`p5b-gl`, `p5b-eacp1` on `win`) compare directly. Branch
   is shared), Metal on studio (all macOS work ran on `macbook`), an unlocked
   KDE session on Linux, X11.
 
+**As built (notes from 5d, on top of 5b; branch `phase5d`):**
+
+- **Capabilities.** `glRefConfig` now reports FBOs, blits, multisampling (when the
+  device has 2, 4 or 8 samples), float textures and `maxRenderbufferSize` 16384,
+  and 5a's forced `r_hdr 0`, `r_postProcess 0` and
+  `r_ext_framebuffer_multisample 0` are gone. Kept off until their step, forced at
+  `RHI_InitCapabilities`: `r_forceSun 0` (5e), `r_ssao 0`, `r_cubeMapping 0`,
+  `r_drawSunRays 0`, and `r_shadows 4` becomes 1 (5f). `r_sunlightMode` is left
+  alone, because it also decides how `CollapseStagesToGLSL` merges lightmap stages
+  and GL runs with it on; a map with a `q3gl2_sun` still gets no sun shadows (its
+  shadow programs are skipped, lightall ignores the shadow map).
+- **An FBO is a render-target texture.** `RHI_*Framebuffer*` (the RENDER TARGETS
+  section of `tr_rhi_eacp.c`) keep a record per FBO (`FBO_t::frameBuffer` = index
+  + 1): colour attachment 0, an image or a renderbuffer (a texture slot of its
+  own), and the depth. A colour image becomes an eacp render target
+  (`QEacpR_TextureDefineTarget`) the first time an FBO draws into it, always with a
+  depth plane; a 1x1 image filled before that (the `*calcLevels` family) keeps a
+  CPU copy of its texels and is re-uploaded, and a target given contents is not
+  cleared by its first pass (otherwise new targets start black, colour and depth,
+  for repeatable runs). A `GL_DEPTH_COMPONENT*` image is not a texture: it is the
+  depth plane of the first target it was attached beside, and an FBO attaching it
+  beside another colour image draws with that plane through
+  `RenderPassDescriptor::depthTarget` (`tr.screenScratchFbo` shares
+  `tr.renderDepthImage` with `tr.renderFbo` that way). Formats: `GL_RGBA16F` →
+  `RGBA16Float`, `GL_R32F` → `R32Float`, the rest RGBA8 (G23); uploads into a half
+  target are converted on the CPU (round to nearest even).
+- **The bound target.** `QEacpR_BindTarget` replaces "the frame target" in the C++
+  half: passes open on the bound target (the frame target, still BGRA8, being the
+  GL window), viewport and scissor flip against its height (GL's scissor outlives
+  the FBO it was set for, so it is clamped to the target and an empty one draws
+  nothing), `ReadPixels` reads it (RGBA16F converted to bytes as glReadPixels
+  does), and the pipeline key gets the target's format and sample count at bits
+  44-47 (and the program's high bits at 48-51). The clear quads and the blit
+  pipelines are keyed the same way.
+- **Multisampling** is the target's `sampleCount`: the MSAA `tr.renderFbo`'s
+  renderbuffer is a multisampled target, which eacp resolves into itself at the
+  end of every pass, so the "resolve" into `tr.msaaResolveFbo` is an ordinary
+  blit of the resolved picture. Depth blits (the MSAA depth resolve, which only
+  SSAO, the sun's mask and the flares' depth readback read) are skipped.
+- **`glBlitFramebuffer`** (`QEacpR_BlitTarget`) is a draw: a clip-space quad over
+  the destination box with the source box as eacp texture coordinates (`t = 1 -
+  y / height`), nearest or linear (`CopyProgram`, two variants), clipped by the
+  scissor `FBO_FastBlit` sets, leaving the window bound as GL's does. A 2:1 linear
+  blit is GL's 2x2 average (RB_ToneMap's downsampling chain).
+- **Sampling a render target with GL coordinates** is flipped by a `texFlip`
+  uniform (`t * x + y`, `(-1, 1)` when the diffuse texture is a target): on
+  texturecolor (`FBO_Blit`'s default) and on the two new programs in
+  `EacpPostShaders.h`, `ToneMapProgram` (tonemap_fp: auto-exposure from the
+  levels map, filmic curve, the dither on GL's `gl_FragCoord` rebuilt from the
+  target's height) and `CalcLevelsProgram` (calclevels4x, the first pass, and the
+  16-tap pass the engine no longer uses). `USE_PBR` is a variant bit of both.
+  Recognised by address (`tr.tonemapShader`, `tr.calclevels4xShader[]`), the
+  levels map from `TB_LEVELSMAP`.
+- **The depth prepass** needed nothing new: the depth-fill draws are generic or
+  lightall with `RHI_SetColorMask(0, 0, 0, 0)`, already in the pipeline key as a
+  `colorWriteMask` of none. The prepass depth and the main pass's agree with
+  `LessEqual` (no z-fighting in the captures).
+- **Mips on the GPU.** With FBOs the engine uploads level 0 and calls
+  `RHI_GenerateMipmaps`, now `Frame::generateMipmaps` (in order with the uploads
+  on the frame's recording; a `CommandBuffer` when no frame is open, G21). This is
+  GL's path too, and is why the `r_hdr 0` comparison against GL dropped from a mean
+  of 0.20 (5b, CPU mips) to 0.004.
+- **Screenshots, `video`.** `screenshot`, `screenshotJPEG` and `video` run while
+  `tr.renderFbo` (RGBA16F) is bound and read it, as on GL; the gate reads the
+  frame target after `RB_PresentToScreen`. Two screenshots in one frame write one
+  file (the engine's static file name in `R_TakeScreenshot`, GL too).
+- **Not done (later steps):** depth readback (flares, occlusion queries: 5c),
+  depth-only targets, depth clamp and the shadow programs (5e, G1, G40), cube
+  targets, SSAO, sun rays, bokeh, greyscale (`tr.greyscaleShader` is skipped, so
+  `r_greyscale` shows nothing changed) (5f). The `RHI_CopyFramebufferToTexture`
+  depth copy (direct-to-window prepass, read only by SSAO and the sun's mask) is a
+  no-op.
+
+**Acceptance (5d, `win-desktop`, NVIDIA RTX 5070 Ti, D3D12):** every frame of the
+demo (`r_gateCaptureEvery 1`, `--perceptual`), captures in
+`C:\Data\QuakeEACP-captures\desktop-b3fdcl1\p5d-*`:
+
+- **Default profile** (HDR, tonemap, auto-exposure, depth prepass), GL
+  `ioquake3.exe` (`p5d-gl`) against eacp (`p5d-eacp1`): 800 pairs, average mean diff
+  **0.007**, average 1.97% of pixels differing, worst frame mean 0.03 (frames
+  258-269 over the lava, 6.8% of pixels by a little), worst max 189 (single
+  pixels). Auto-exposure follows GL's from the first frame (frame 0 brightness
+  29.66 on both).
+- **eacp hash gate:** `p5d-eacp1` against `p5d-eacp2`, 800/800 identical (cold
+  process starts, so auto-exposure begins from the same state).
+- **`r_hdr 0 r_postProcess 0`** against `p5b-gl`: average mean diff 0.004 (5b:
+  0.20), 1.19% of pixels, worst max 200 on 9 frames.
+- **MSAA** (`r_ext_framebuffer_multisample 4`, not in the default profile), GL
+  against eacp: average mean diff 0.085, worst frame mean 0.22; MSAA moves both
+  executables by the same amount (mean 0.275 on eacp, 0.277 on GL against their
+  no-MSAA captures).
+- **SDL exe gate:** `default`, `showcase` and `vanilla` 800/800 identical to
+  `p5b-def`, `p5b-showcase` and `p5b-vanilla`.
+- **Screenshots** in the eacp exe: `screenshot` (TGA), `screenshotJPEG` and a
+  `video` AVI from a demo run (`p5d-shots-eacp`, GL's in `p5d-shots-gl`), the right
+  way up and in the right colours.
+- Menu and console against `p5a-menu-eacp`: mean 0.14 and 0.28 (wall-clock
+  animation).
+- Time: still capped at the display rate (G16), 61.7 fps.
+
 ### Phase 6: removal
 
 All of this happens once the eacp build passes the default, showcase and vanilla
@@ -1246,9 +1353,10 @@ are as of when they were found. G25–G29 are unused.
 | G20 | **`quake3://` protocol handler on macOS** (found in early Phase 7). The SDL client gets the URL through `SDL_DROPFILE` (`sdl_input.c`) and declares `CFBundleURLTypes` in `Info.plist.in`. The eacp app has neither, and it is not checked whether eacp exposes an open-URL (Apple event) callback | **open** | connect-to-server links on macOS. `--uri` on the command line (Windows/Linux) still works through `sys_main.c` | Add `CFBundleURLTypes` with `eacp_append_plist_xml`, and route eacp's open-URL event (if there is one, else file it) to `Sys_ParseProtocolUri` |
 | G21 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **workaround** | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`. The fallback timer calls `View::stepWithoutFrame`, whose draws the backend drops (no frame open: no pass, no present, no readback); uploads still land. Run on Linux. Or eacp could let an app begin a `Frame` on demand |
 | G22 | **No device limits query** for the largest texture size (found in 5a) | **open** | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
-| G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
+| G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**, partly closed in 5d: `GL_RGBA16F`/`GL_RGB16F` are `RGBA16Float` and `GL_R32F` `R32Float`; the RHI still converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload, and `GL_RGBA16` (HDR `.hdr` lightmaps, absent from retail data) to RGBA8 | memory, and 16-bit images | Map `GL_R8`/`GL_RG8`/`GL_RGBA16` to eacp formats when content needs them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
+| G40 | **No depth-only render target** (found in 5d): a depth plane belongs to a colour target (`TextureDescriptor::depth`; `DepthTarget` names another target's plane) | **open**, not needed by 5d | the sun's four shadow maps and the projected shadows (5e/5f): GL's FBOs there carry a dummy RGBA8 colour renderbuffer anyway (the engine's own FIXME), so the same works here at the same cost; sampling the plane needs `sampleableDepth` | A colour target per shadow map, as GL does; or eacp: a depth-only texture kind |
 | G50 | **Wayland: a `Window::setSize` right after the window maps does not stick** (found running 5b on Vulkan, under a headless KWin) | **workaround** | `GLimp_Init` resizes the 2560x1440 window to the mode (640x480); the window keeps its old size until a second request. Likely a configure that still names the old size, which `WaylandWindow::configure` takes as the floating size (not traced further). The host's resize check then ran a `vid_restart` mid-timedemo | `IN_Frame` asks for the mode's size again with a fixed `r_mode` instead of restarting (only `r_mode -2` restarts). eacp: ignore a configure size older than the client's last `setSize` for a floating window, or let `setSize` win (eacp issue 22) |
 | G51 | **Captures differ between arm64 and x86_64 whatever the renderer** (found running 5b on Metal and Vulkan) | **open, by nature** | perceptual comparisons against the Windows captures: frames 356-366 of the gate demo show a bot in a different animation pose (worst mean 6.5), GL against GL as much as Metal/Vulkan against D3D12 | Compare backends within one architecture (macOS GL is the reference for Metal and Vulkan), or read the 356-366 window as known. The cause (the QVM interpreter on arm64 against the x86_64 JIT, or libm) is not investigated |
 
@@ -1299,6 +1407,7 @@ are as of when they were found. G25–G29 are unused.
     a debug message, or null pixels meaning "levels uploaded later" (G30)
 22. Wayland `Window::setSize` on a mapped floating window can be undone by a
     configure that still names the old size (G50)
+23. A depth-only render target, for shadow maps without a colour plane (G40, low)
 
 ---
 

@@ -19,15 +19,22 @@
 //     its counter-clockwise front face.
 //   - Pipelines are built lazily and cached by a 64-bit key (section 4's
 //     cache): program and sampling variant, the GLS_* blend/depth bits, cull,
-//     polygon offset and colour mask. The target's format, sample count and
-//     depth plane are fixed, so they are not in the key.
+//     polygon offset and colour mask, and (since 5d) the bound target's
+//     colour format and sample count. Every target has a depth plane, so
+//     that is not in the key.
+//   - 5d: the engine's FBOs are render-target textures (QEacpR_BindTarget).
+//     The bound target - the frame target or one of them - is what passes
+//     open on, what viewport and scissor rectangles flip against, and what
+//     ReadPixels reads. glBlitFramebuffer is a draw (QEacpR_BlitTarget).
 
 #include "RendererEacp.h"
 #include "EacpShaders.h"
+#include "EacpPostShaders.h"
 #include "tr_eacp_bridge.h"
 
 #include <eacp/GPU/GPU.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -58,6 +65,29 @@ struct TextureSlot
 {
     std::unique_ptr<Texture> texture;
     int levels = 1;
+    int format = QEACP_FORMAT_RGBA8;
+
+    // a render target (5d): its sample count, and its passes' state as the
+    // frame target keeps it in Backend
+    bool renderTarget = false;
+    int samples = 1;
+    bool needsClear = true;
+    bool depthValid = false;
+};
+
+// The target passes open on: the frame target or a target texture, with the
+// depth plane they take.
+struct BoundTarget
+{
+    const Texture* texture = nullptr;
+    int width = 0;
+    int height = 0;
+    PixelFormat format = PixelFormat::BGRA8Unorm;
+    int samples = 1;
+    int signature = 0; // pipelineKey's bits 44-47: format code, log2 samples
+    bool* needsClear = nullptr;
+    bool* depthValid = nullptr;
+    const Texture* depthTexture = nullptr; // another target's plane, or null for its own
 };
 
 struct ProgramVariant
@@ -87,6 +117,7 @@ struct Backend
     // by programKey: program, variant bits, sampling
     std::unordered_map<std::uint32_t, ProgramVariant> programs;
     std::unordered_map<std::uint64_t, std::unique_ptr<RenderPipeline>> pipelines;
+    bool scissorEmpty = false; // the scissor misses the bound target (5d)
 
     std::unordered_map<unsigned int, StaticGeometry> geometry;
     std::int64_t staticBytes = 0;
@@ -99,7 +130,18 @@ struct Backend
 
     std::unique_ptr<ClearProgram> clearProgram;
     std::optional<ShaderLibrary> clearLibrary;
-    std::unique_ptr<RenderPipeline> clearPipelines[4]; // bit 0 colour, bit 1 depth
+    // by bit 0 colour, bit 1 depth, the target signature from bit 4
+    std::unordered_map<int, std::unique_ptr<RenderPipeline>> clearPipelines;
+
+    // glBlitFramebuffer (5d), by filter
+    std::unique_ptr<CopyProgram> copyPrograms[2];
+    std::optional<ShaderLibrary> copyLibraries[2];
+    // by bit 0 linear, the target signature from bit 4
+    std::unordered_map<int, std::unique_ptr<RenderPipeline>> copyPipelines;
+
+    // the bound FBO (5d): 0 is the frame target
+    unsigned int boundColor = 0;
+    unsigned int boundDepth = 0;
 
     std::unique_ptr<BlitProgram> blitProgram;
     std::optional<ShaderLibrary> blitLibrary;
@@ -159,6 +201,9 @@ int variantBitsFor(int program, int variant)
         case QEACP_PROGRAM_LIGHTALL: return variant & 0x7ff;
         case QEACP_PROGRAM_FOGPASS: return variant & QEACP_FOG_DEFORM;
         case QEACP_PROGRAM_DLIGHT: return variant & QEACP_DLIGHT_DEFORM;
+        case QEACP_PROGRAM_TONEMAP: return variant & QEACP_TONEMAP_PBR;
+        case QEACP_PROGRAM_CALCLEVELS:
+            return variant & (QEACP_CALCLEVELS_PBR | QEACP_CALCLEVELS_FIRSTPASS);
         default: return 0;
     }
 }
@@ -197,6 +242,12 @@ ProgramVariant& variantFor(int program, int variantBits, int samplingBits)
                 break;
             case QEACP_PROGRAM_DLIGHT:
                 variant.program = std::make_unique<DlightProgram>(bits, sampling);
+                break;
+            case QEACP_PROGRAM_TONEMAP:
+                variant.program = std::make_unique<ToneMapProgram>(bits, sampling);
+                break;
+            case QEACP_PROGRAM_CALCLEVELS:
+                variant.program = std::make_unique<CalcLevelsProgram>(bits, sampling);
                 break;
             default:
                 variant.program = std::make_unique<TextureColorProgram>(sampling);
@@ -260,7 +311,7 @@ BlendState blendFor(std::uint32_t bits)
     return state;
 }
 
-std::uint64_t pipelineKey(const qeacpDraw_t& draw)
+std::uint64_t pipelineKey(const qeacpDraw_t& draw, int targetSignature)
 {
     const std::uint32_t bits = draw.stateBits
                                & (QEACP_GLS_SRCBLEND_BITS | QEACP_GLS_DSTBLEND_BITS
@@ -268,9 +319,12 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw)
                                   | QEACP_GLS_DEPTHFUNC_EQUAL | QEACP_GLS_DEPTHFUNC_GREATER);
 
     // bits 0-18: GLS_*; 20-22 program; 23-24 sampling; 25-26 cull; 27 polygon
-    // offset; 28-31 colour mask; 32-43 the program's variant bits
+    // offset; 28-31 colour mask; 32-43 the program's variant bits; 44-47 the
+    // target (format, sample count); 48-51 the program's high bits
     std::uint64_t key = bits;
     key |= (std::uint64_t) (draw.program & 0x7) << 20;
+    key |= (std::uint64_t) (targetSignature & 0xf) << 44;
+    key |= (std::uint64_t) ((draw.program >> 3) & 0xf) << 48;
     key |= (std::uint64_t) samplingBitsFor(draw.program, draw.sampling) << 23;
     key |= (std::uint64_t) (draw.cull & 0x3) << 25;
     key |= (std::uint64_t) (draw.polygonOffset ? 1 : 0) << 27;
@@ -279,9 +333,10 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw)
     return key;
 }
 
-const RenderPipeline* pipelineFor(const qeacpDraw_t& draw, ProgramVariant& variant)
+const RenderPipeline*
+    pipelineFor(const qeacpDraw_t& draw, ProgramVariant& variant, const BoundTarget& target)
 {
-    const auto key = pipelineKey(draw);
+    const auto key = pipelineKey(draw, target.signature);
     auto found = backend.pipelines.find(key);
 
     if (found != backend.pipelines.end())
@@ -291,8 +346,8 @@ const RenderPipeline* pipelineFor(const qeacpDraw_t& draw, ProgramVariant& varia
     descriptor.library = &*variant.library;
     descriptor.vertexLayout = variant.program->vertexLayout();
     descriptor.topology = PrimitiveTopology::Triangles;
-    descriptor.colorFormat = PixelFormat::BGRA8Unorm;
-    descriptor.sampleCount = 1;
+    descriptor.colorFormat = target.format;
+    descriptor.sampleCount = target.samples;
     descriptor.blend = blendFor(draw.stateBits);
 
     descriptor.colorWriteMask.red = (draw.colorMask & 1) != 0;
@@ -384,13 +439,101 @@ bool ensureTarget()
     return true;
 }
 
-// GL's rectangle (origin bottom-left) as eacp's (origin top-left)
-Graphics::Rect toTarget(const GLRect& rect)
+/*
+-----------------------------------------------------------------------------
+Target textures (5d)
+-----------------------------------------------------------------------------
+*/
+
+TextureFormat textureFormatOf(int format)
 {
-    return Graphics::Rect {(float) rect.x,
-                           (float) (backend.targetHeight - (rect.y + rect.h)),
-                           (float) rect.w,
-                           (float) rect.h};
+    switch (format)
+    {
+        case QEACP_FORMAT_RGBA16F: return TextureFormat::RGBA16Float;
+        case QEACP_FORMAT_R32F: return TextureFormat::R32Float;
+        default: return TextureFormat::RGBA8Unorm;
+    }
+}
+
+int bytesPerTexel(int format)
+{
+    return format == QEACP_FORMAT_RGBA16F ? 8 : 4;
+}
+
+// pipelineKey's target bits: 0 is the frame target (BGRA8), then the
+// QEACP_FORMAT_*s, and log2 of the sample count above them
+int targetSignature(int format, int samples)
+{
+    const int samplesCode = samples >= 8 ? 3 : samples >= 4 ? 2 : samples >= 2 ? 1 : 0;
+    return ((format + 1) & 0x3) | (samplesCode << 2);
+}
+
+TextureSlot* targetSlot(unsigned int id)
+{
+    if (id == 0 || id >= backend.textures.size())
+        return nullptr;
+
+    auto& slot = backend.textures[id];
+
+    return (slot.texture && slot.renderTarget) ? &slot : nullptr;
+}
+
+// What passes open on now: the frame target, or the bound target texture and
+// the depth plane it takes. False when there is none (a target that failed to
+// be made, no frame target yet).
+bool boundTarget(BoundTarget& out)
+{
+    out = BoundTarget {};
+
+    if (backend.boundColor == 0)
+    {
+        if (!ensureTarget())
+            return false;
+
+        out.texture = backend.target.get();
+        out.width = backend.targetWidth;
+        out.height = backend.targetHeight;
+        out.needsClear = &backend.targetNeedsClear;
+        out.depthValid = &backend.depthValid;
+        return true;
+    }
+
+    auto* slot = targetSlot(backend.boundColor);
+
+    if (!slot)
+        return false;
+
+    out.texture = slot->texture.get();
+    out.width = slot->texture->width();
+    out.height = slot->texture->height();
+    out.format = pixelFormatFor(textureFormatOf(slot->format));
+    out.samples = slot->samples;
+    out.signature = targetSignature(slot->format, slot->samples);
+    out.needsClear = &slot->needsClear;
+    out.depthValid = &slot->depthValid;
+
+    // another target's depth plane: one image, of the same size, single-sampled
+    if (backend.boundDepth != 0 && backend.boundDepth != backend.boundColor)
+    {
+        auto* depth = targetSlot(backend.boundDepth);
+
+        if (depth && depth->samples == 1 && slot->samples == 1
+            && depth->texture->width() == out.width && depth->texture->height() == out.height)
+        {
+            out.depthTexture = depth->texture.get();
+            out.depthValid = &depth->depthValid;
+        }
+    }
+
+    return true;
+}
+
+// GL's rectangle (origin bottom-left) as eacp's (origin top-left) on a target
+// `height` high
+Graphics::Rect toTarget(const GLRect& rect, int height)
+{
+    return Graphics::Rect {
+        (float) rect.x, (float) (height - (rect.y + rect.h)), (float) rect.w, (float) rect.h};
 }
 
 void applyViewport()
@@ -398,32 +541,62 @@ void applyViewport()
     if (!backend.pass)
         return;
 
+    BoundTarget target;
+
+    if (!boundTarget(target))
+        return;
+
     const auto& v = backend.viewport;
 
     // eacp ignores a viewport outside the target rather than clamping it;
     // the engine's never are, but an unset one is the whole target
-    if (!v.set || v.x < 0 || v.y < 0 || v.w <= 0 || v.h <= 0
-        || v.x + v.w > backend.targetWidth || v.y + v.h > backend.targetHeight)
+    if (!v.set || v.x < 0 || v.y < 0 || v.w <= 0 || v.h <= 0 || v.x + v.w > target.width
+        || v.y + v.h > target.height)
     {
         backend.pass->setViewport(
-            Graphics::Rect {0.f, 0.f, (float) backend.targetWidth, (float) backend.targetHeight},
+            Graphics::Rect {0.f, 0.f, (float) target.width, (float) target.height},
             backend.depthNear,
             backend.depthFar);
         return;
     }
 
-    backend.pass->setViewport(toTarget(v), backend.depthNear, backend.depthFar);
+    backend.pass->setViewport(toTarget(v, target.height), backend.depthNear, backend.depthFar);
 }
 
 void applyScissor()
 {
+    backend.scissorEmpty = false;
+
     if (!backend.pass)
         return;
 
+    BoundTarget target;
+
+    if (!boundTarget(target))
+        return;
+
     if (!backend.scissor.set)
+    {
         backend.pass->clearScissorRect();
-    else
-        backend.pass->setScissorRect(toTarget(backend.scissor));
+        return;
+    }
+
+    // GL's scissor outlives the FBO it was set for (a 1x1 blit's leaves a
+    // 1x1 one), and eacp's must lie in the target: clamped to it, and a
+    // scissor that misses the target draws nothing
+    const auto& s = backend.scissor;
+    const int x0 = std::max(s.x, 0);
+    const int y0 = std::max(s.y, 0);
+    const int x1 = std::min(s.x + s.w, target.width);
+    const int y1 = std::min(s.y + s.h, target.height);
+
+    if (x1 <= x0 || y1 <= y0)
+    {
+        backend.scissorEmpty = true;
+        return;
+    }
+
+    backend.pass->setScissorRect(toTarget(GLRect {x0, y0, x1 - x0, y1 - y0, true}, target.height));
 }
 
 void endPass()
@@ -440,18 +613,22 @@ bool beginPass(bool clearColor, const float* color, bool clearDepth)
     if (backend.pass)
         return true;
 
-    if (!backend.frame || !ensureTarget())
+    BoundTarget target;
+
+    if (!backend.frame || !boundTarget(target))
         return false;
 
     auto descriptor = RenderPassDescriptor {};
 
-    if (backend.targetNeedsClear)
+    if (*target.needsClear)
     {
-        // a new target's contents are undefined; GL's back buffer starts black
+        // a new target's contents are undefined; GL's back buffer starts
+        // black, and so is a new FBO here, for runs to be repeatable. A depth
+        // plane borrowed from another target is that one's to clear.
         descriptor.clear = true;
         descriptor.clearColor = Graphics::Color {0.f, 0.f, 0.f, 1.f};
-        clearDepth = true;
-        backend.targetNeedsClear = false;
+        clearDepth = clearDepth || !target.depthTexture;
+        *target.needsClear = false;
     }
     else
     {
@@ -463,11 +640,12 @@ bool beginPass(bool clearColor, const float* color, bool clearDepth)
 
     descriptor.clearDepth = 1.f;
     descriptor.depthAction =
-        (clearDepth || !backend.depthValid) ? DepthAction::Keep : DepthAction::Resume;
+        (clearDepth || !*target.depthValid) ? DepthAction::Keep : DepthAction::Resume;
+    descriptor.depthTarget.texture = target.depthTexture;
     descriptor.label = "renderergl2";
 
-    backend.pass.reset(new RenderPass(backend.frame->beginPass(*backend.target, descriptor)));
-    backend.depthValid = true;
+    backend.pass.reset(new RenderPass(backend.frame->beginPass(*target.texture, descriptor)));
+    *target.depthValid = true;
 
     applyViewport();
     applyScissor();
@@ -477,15 +655,23 @@ bool beginPass(bool clearColor, const float* color, bool clearDepth)
 bool scissorCoversTarget()
 {
     const auto& s = backend.scissor;
+    BoundTarget target;
+
+    if (!boundTarget(target))
+        return true;
 
     return !s.set
-           || (s.x <= 0 && s.y <= 0 && s.x + s.w >= backend.targetWidth
-               && s.y + s.h >= backend.targetHeight);
+           || (s.x <= 0 && s.y <= 0 && s.x + s.w >= target.width && s.y + s.h >= target.height);
 }
 
 void clearQuad(bool color, bool depth, const float rgba[4], float depthValue)
 {
-    const int variant = (color ? 1 : 0) | (depth ? 2 : 0);
+    BoundTarget target;
+
+    if (backend.scissorEmpty || !boundTarget(target))
+        return;
+
+    const int variant = (color ? 1 : 0) | (depth ? 2 : 0) | (target.signature << 4);
 
     if (!backend.clearProgram)
         backend.clearProgram = std::make_unique<ClearProgram>();
@@ -500,7 +686,8 @@ void clearQuad(bool color, bool depth, const float rgba[4], float depthValue)
         auto descriptor = RenderPipelineDescriptor {};
         descriptor.library = &*backend.clearLibrary;
         descriptor.vertexLayout = backend.clearProgram->vertexLayout();
-        descriptor.colorFormat = PixelFormat::BGRA8Unorm;
+        descriptor.colorFormat = target.format;
+        descriptor.sampleCount = target.samples;
         descriptor.colorWriteMask = color ? ColorWriteMask {} : ColorWriteMask::none();
         descriptor.depth = true;
         descriptor.depthCompare = CompareFunction::Always;
@@ -702,6 +889,7 @@ extern "C" void QEacpR_Shutdown(void)
     backend.wantedWidth = backend.wantedHeight = 0;
     backend.viewport = {};
     backend.scissor = {};
+    backend.boundColor = backend.boundDepth = 0;
 }
 
 extern "C" const char* QEacpR_DeviceName(void)
@@ -726,16 +914,29 @@ extern "C" void QEacpR_SetTargetSize(int width, int height)
 
 extern "C" void QEacpR_TextureDefine(unsigned int id, int width, int height, int levels)
 {
+    QEacpR_TextureDefineFormat(id, width, height, levels, QEACP_FORMAT_RGBA8);
+}
+
+extern "C" void
+    QEacpR_TextureDefineFormat(unsigned int id, int width, int height, int levels, int format)
+{
     if (id >= backend.textures.size())
         backend.textures.resize(id + 64);
+
+    // a target bound or being drawn into is replaced: nothing may go on
+    // drawing into the old one
+    if (id == backend.boundColor || id == backend.boundDepth)
+        endPass();
 
     auto descriptor = TextureDescriptor {};
     descriptor.width = width;
     descriptor.height = height;
-    descriptor.format = TextureFormat::RGBA8Unorm;
+    descriptor.format = textureFormatOf(format);
     descriptor.mipLevels = levels > 1 ? levels : 0;
 
     auto& slot = backend.textures[id];
+    slot = TextureSlot {};
+    slot.format = format;
 
     // The engine uploads every level itself (RHI_TexSubImage per level, the
     // CPU's mips). With mipLevels the pixel-pointer constructor refuses null
@@ -764,12 +965,201 @@ extern "C" void QEacpR_TextureUpload(
     region.size = TextureExtent {width, height, 1};
 
     backend.textures[id].texture->updateSubresource(region, rgba);
+
+    // a target given contents (the levels images, made targets after they
+    // were filled) is not cleared by its first pass
+    backend.textures[id].needsClear = false;
 }
 
 extern "C" void QEacpR_TextureDelete(unsigned int id)
 {
     if (id < backend.textures.size())
-        backend.textures[id].texture.reset();
+    {
+        if (id == backend.boundColor || id == backend.boundDepth)
+            endPass();
+
+        backend.textures[id] = TextureSlot {};
+    }
+}
+
+/*
+-----------------------------------------------------------------------------
+Render targets (5d)
+-----------------------------------------------------------------------------
+*/
+
+extern "C" void
+    QEacpR_TextureDefineTarget(unsigned int id, int width, int height, int format, int samples)
+{
+    if (id == 0 || width < 1 || height < 1)
+        return;
+
+    if (id >= backend.textures.size())
+        backend.textures.resize(id + 64);
+
+    if (id == backend.boundColor || id == backend.boundDepth)
+        endPass();
+
+    auto descriptor = TextureDescriptor {};
+    descriptor.width = width;
+    descriptor.height = height;
+    descriptor.format = textureFormatOf(format);
+    descriptor.renderTarget = true;
+    descriptor.depth = true;
+    descriptor.sampleCount = samples > 1 ? samples : 1;
+
+    auto& slot = backend.textures[id];
+    slot = TextureSlot {};
+    slot.format = format;
+    slot.renderTarget = true;
+    slot.samples = descriptor.sampleCount;
+    slot.texture = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
+
+    if (!slot.texture->isValid() || !slot.texture->isRenderTarget())
+        slot = TextureSlot {};
+}
+
+extern "C" void QEacpR_BindTarget(unsigned int color, unsigned int depth)
+{
+    if (depth == color)
+        depth = 0;
+
+    if (color == backend.boundColor && depth == backend.boundDepth)
+        return;
+
+    endPass();
+    backend.boundColor = color;
+    backend.boundDepth = depth;
+}
+
+extern "C" void QEacpR_BlitTarget(unsigned int src,
+                                  const int srcBox[4],
+                                  unsigned int dstColor,
+                                  unsigned int dstDepth,
+                                  const int dstBox[4],
+                                  int linear)
+{
+    QEacpR_BindTarget(dstColor, dstDepth);
+
+    if (!backend.frame)
+        return;
+
+    const Texture* source = nullptr;
+
+    if (src == 0)
+        source = ensureTarget() ? backend.target.get() : nullptr;
+    else if (src < backend.textures.size())
+        source = backend.textures[src].texture.get();
+
+    BoundTarget target;
+
+    // a pass cannot sample what it renders into
+    if (!source || !boundTarget(target) || source == target.texture)
+        return;
+
+    if (!beginPass(false, nullptr, false) || backend.scissorEmpty)
+        return;
+
+    const int filter = linear ? 1 : 0;
+
+    if (!backend.copyPrograms[filter])
+        backend.copyPrograms[filter] = std::make_unique<CopyProgram>(linear != 0);
+
+    if (!backend.copyLibraries[filter])
+        backend.copyLibraries[filter].emplace(Device::shared(), backend.copyPrograms[filter]->source());
+
+    auto& pipeline = backend.copyPipelines[filter | (target.signature << 4)];
+
+    if (!pipeline)
+    {
+        auto descriptor = RenderPipelineDescriptor {};
+        descriptor.library = &*backend.copyLibraries[filter];
+        descriptor.vertexLayout = backend.copyPrograms[filter]->vertexLayout();
+        descriptor.colorFormat = target.format;
+        descriptor.sampleCount = target.samples;
+        descriptor.depth = true;
+        descriptor.depthCompare = CompareFunction::Always;
+        descriptor.depthWrite = false;
+
+        pipeline = std::make_unique<RenderPipeline>(Device::shared(), descriptor);
+
+        if (!pipeline->isValid())
+        {
+            pipeline.reset();
+            return;
+        }
+    }
+
+    // The destination box in clip space straight from GL's window coordinates
+    // (clip y is up in both); the source box in eacp's texture coordinates,
+    // whose t = 0 is the target's top row, GL's last. Boxes may run backwards
+    // (a mirrored blit): the corners are taken as they come.
+    const float sw = (float) source->width();
+    const float sh = (float) source->height();
+    const float dw = (float) target.width;
+    const float dh = (float) target.height;
+
+    const float x0 = 2.f * dstBox[0] / dw - 1.f;
+    const float y0 = 2.f * dstBox[1] / dh - 1.f;
+    const float x1 = 2.f * dstBox[2] / dw - 1.f;
+    const float y1 = 2.f * dstBox[3] / dh - 1.f;
+
+    const float s0 = srcBox[0] / sw;
+    const float t0 = 1.f - srcBox[1] / sh;
+    const float s1 = srcBox[2] / sw;
+    const float t1 = 1.f - srcBox[3] / sh;
+
+    const BlitVertex quad[6] = {
+        {{x0, y0}, {s0, t0}},
+        {{x1, y0}, {s1, t0}},
+        {{x1, y1}, {s1, t1}},
+        {{x0, y0}, {s0, t0}},
+        {{x1, y1}, {s1, t1}},
+        {{x0, y1}, {s0, t1}},
+    };
+
+    auto& program = *backend.copyPrograms[filter];
+    program.image = *source;
+
+    // glBlitFramebuffer ignores the viewport; the scissor still cuts it
+    backend.pass->setViewport(Graphics::Rect {0.f, 0.f, dw, dh}, 0.f, 1.f);
+    backend.pass->setPipeline(*pipeline);
+    backend.pass->setVertexBuffer(backend.vertexStream->write(quad, sizeof(quad)));
+    program.bindTextures(*backend.pass);
+    backend.pass->draw(6);
+
+    applyViewport();
+}
+
+extern "C" void QEacpR_GenerateMipmaps(unsigned int id)
+{
+    if (id >= backend.textures.size() || !backend.textures[id].texture
+        || backend.textures[id].levels < 2)
+        return;
+
+    auto& texture = *backend.textures[id].texture;
+
+    if (backend.frame)
+    {
+        // in order with the uploads, which go onto the frame's recording
+        endPass();
+        backend.frame->generateMipmaps(texture);
+        return;
+    }
+
+    // no frame (a step without one, G21): a command buffer of its own
+    auto commands = Device::shared().makeCommandBuffer();
+    commands.generateMipmaps(texture);
+    commands.commit();
+}
+
+extern "C" int QEacpR_MaxSamples(void)
+{
+    for (int samples = 8; samples > 1; samples /= 2)
+        if (Device::shared().supportsSampleCount(samples))
+            return samples;
+
+    return 0;
 }
 
 extern "C" void QEacpR_SetGamma(const unsigned char red[256],
@@ -813,7 +1203,9 @@ extern "C" void QEacpR_SetDepthRange(float zNear, float zFar)
 
 extern "C" void QEacpR_Clear(int color, int depth, const float rgba[4], float depthValue)
 {
-    if (!backend.frame || !ensureTarget())
+    BoundTarget target;
+
+    if (!backend.frame || !boundTarget(target))
         return;
 
     if (scissorCoversTarget())
@@ -876,17 +1268,27 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
         backend.streamedSerial = backend.streamSerial;
     }
 
+    BoundTarget target;
+
+    if (backend.scissorEmpty || !boundTarget(target))
+        return;
+
     auto& variant = variantFor(draw->program, draw->variant, draw->sampling);
 
     if (!variant.library->isValid())
         return;
 
-    const auto* pipeline = pipelineFor(*draw, variant);
+    const auto* pipeline = pipelineFor(*draw, variant, target);
 
     if (!pipeline)
         return;
 
     auto& diffuse = textureFor(draw->textures[QEACP_TEXTURE_DIFFUSE]);
+
+    // a pass cannot sample the target it renders into (GL's feedback loop is
+    // undefined too); none of the engine's draws asks for it
+    if (&diffuse == target.texture)
+        return;
 
     switch (draw->program)
     {
@@ -975,12 +1377,39 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             break;
         }
 
+        case QEACP_PROGRAM_TONEMAP:
+        {
+            auto& program = static_cast<ToneMapProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.colorScale = asFloat4(draw->color);
+            program.texFlip = asFloat4(draw->texFlip);
+            program.autoExposure = asFloat4(draw->autoExposureMinMax);
+            program.tone = asFloat4(draw->toneMinAvgMaxLinear);
+            program.target = Array<float, 4> {(float) target.height, 0.f, 0.f, 0.f};
+            program.image = diffuse;
+            program.levels = textureFor(draw->textures[QEACP_TEXTURE_LIGHTMAP]);
+            break;
+        }
+
+        case QEACP_PROGRAM_CALCLEVELS:
+        {
+            auto& program = static_cast<CalcLevelsProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.texFlip = asFloat4(draw->texFlip);
+            program.invTexRes = asFloat4(draw->invTexRes);
+            program.image = diffuse;
+            break;
+        }
+
         default:
         {
             auto& program = static_cast<TextureColorProgram&>(*variant.program);
 
             program.modelViewProjection = asFloat4x4(draw->mvp);
             program.color = asFloat4(draw->color);
+            program.texFlip = asFloat4(draw->texFlip);
             program.image = diffuse;
             break;
         }
@@ -1064,31 +1493,76 @@ extern "C" void QEacpR_Submit(void)
 
 extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba)
 {
-    if (!backend.frame || !backend.target || width <= 0 || height <= 0)
+    BoundTarget target;
+
+    if (!backend.frame || width <= 0 || height <= 0 || !boundTarget(target))
         return 0;
 
-    if (x < 0 || y < 0 || x + width > backend.targetWidth || y + height > backend.targetHeight)
+    if (x < 0 || y < 0 || x + width > target.width || y + height > target.height)
         return 0;
 
     QEacpR_Submit();
 
-    std::vector<std::uint8_t> bgra((std::size_t) width * height * 4);
-    backend.target->read(toTarget(GLRect {x, y, width, height, true}), bgra.data(), width * 4);
+    const int format =
+        backend.boundColor == 0 ? -1 : backend.textures[backend.boundColor].format;
+    const int texelBytes = format == QEACP_FORMAT_RGBA16F ? 8 : 4;
 
-    // eacp's rows top-down in BGRA, GL's bottom-up in RGBA
+    std::vector<std::uint8_t> texels((std::size_t) width * height * texelBytes);
+    target.texture->read(toTarget(GLRect {x, y, width, height, true}, target.height),
+                         texels.data(),
+                         width * texelBytes);
+
+    // glReadPixels of a float or normalised colour into bytes: clamped, scaled
+    // and rounded
+    auto toByte = [](float value)
+    {
+        value = value < 0.f ? 0.f : (value > 1.f ? 1.f : value);
+        return (std::uint8_t) std::lround(value * 255.f);
+    };
+
+    // eacp's rows top-down, GL's bottom-up, in RGBA
     auto* out = static_cast<std::uint8_t*>(rgba);
 
     for (int row = 0; row < height; row++)
     {
-        const auto* src = bgra.data() + (std::size_t) (height - 1 - row) * width * 4;
+        const auto* src = texels.data() + (std::size_t) (height - 1 - row) * width * texelBytes;
         auto* dst = out + (std::size_t) row * width * 4;
 
         for (int i = 0; i < width; i++)
         {
-            dst[i * 4 + 0] = src[i * 4 + 2];
-            dst[i * 4 + 1] = src[i * 4 + 1];
-            dst[i * 4 + 2] = src[i * 4 + 0];
-            dst[i * 4 + 3] = src[i * 4 + 3];
+            switch (format)
+            {
+                case -1: // the frame target, BGRA8
+                    dst[i * 4 + 0] = src[i * 4 + 2];
+                    dst[i * 4 + 1] = src[i * 4 + 1];
+                    dst[i * 4 + 2] = src[i * 4 + 0];
+                    dst[i * 4 + 3] = src[i * 4 + 3];
+                    break;
+
+                case QEACP_FORMAT_RGBA16F:
+                {
+                    std::uint16_t half[4];
+                    std::memcpy(half, src + i * 8, sizeof(half));
+
+                    for (int k = 0; k < 4; k++)
+                        dst[i * 4 + k] = toByte(eacp::GPU::halfToFloat(half[k]));
+                    break;
+                }
+
+                case QEACP_FORMAT_R32F:
+                {
+                    float value;
+                    std::memcpy(&value, src + i * 4, sizeof(value));
+                    dst[i * 4 + 0] = toByte(value);
+                    dst[i * 4 + 1] = dst[i * 4 + 2] = 0;
+                    dst[i * 4 + 3] = 255;
+                    break;
+                }
+
+                default:
+                    std::memcpy(dst + i * 4, src + i * 4, 4);
+                    break;
+            }
         }
     }
 

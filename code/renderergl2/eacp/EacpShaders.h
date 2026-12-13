@@ -543,14 +543,18 @@ struct TextureColorProgram final : ShaderProgram
         auto st0 = vertexInput(&qeacpVertex_t::st0);
 
         setPosition(modelViewProjection * float4(position, 1.0f));
-        setFragment(sample(image, varying(st0)) * color);
+
+        // FBO_Blit's GL texture coordinates, flipped for a render target (5d)
+        auto st = float2(st0.x(), st0.y() * texFlip.x() + texFlip.y());
+        setFragment(sample(image, varying(st)) * color);
     }
 
     Uniform<Float4x4> modelViewProjection;
     Uniform<Float4> color;
+    Uniform<Float4> texFlip;
     Uniform<Texture2D> image;
 
-    EACP_SHADER(modelViewProjection, color, image)
+    EACP_SHADER(modelViewProjection, color, texFlip, image)
 };
 
 // glClear of a scissored rectangle: one quad, already in clip space, at the
