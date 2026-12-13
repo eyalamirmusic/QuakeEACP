@@ -20,7 +20,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 
 #include "tr_local.h"
 
-#include "tr_dsa.h"
+#include "tr_rhi_gl_dsa.h"
 
 static struct
 {

@@ -22,7 +22,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_glsl.c
 #include "tr_local.h"
 
-#include "tr_dsa.h"
 
 extern const char *fallbackShader_bokeh_vp;
 extern const char *fallbackShader_bokeh_fp;
@@ -161,88 +160,6 @@ static uniformInfo_t uniformsInfo[] =
 	{ "u_Greyscale", GLSL_FLOAT }
 };
 
-typedef enum
-{
-	GLSL_PRINTLOG_PROGRAM_INFO,
-	GLSL_PRINTLOG_SHADER_INFO,
-	GLSL_PRINTLOG_SHADER_SOURCE
-}
-glslPrintLog_t;
-
-static void GLSL_PrintLog(GLuint programOrShader, glslPrintLog_t type, qboolean developerOnly)
-{
-	char           *msg;
-	static char     msgPart[1024];
-	int             maxLength = 0;
-	int             i;
-	int             printLevel = developerOnly ? PRINT_DEVELOPER : PRINT_ALL;
-
-	switch (type)
-	{
-		case GLSL_PRINTLOG_PROGRAM_INFO:
-			ri.Printf(printLevel, "Program info log:\n");
-			qglGetProgramiv(programOrShader, GL_INFO_LOG_LENGTH, &maxLength);
-			break;
-
-		case GLSL_PRINTLOG_SHADER_INFO:
-			ri.Printf(printLevel, "Shader info log:\n");
-			qglGetShaderiv(programOrShader, GL_INFO_LOG_LENGTH, &maxLength);
-			break;
-
-		case GLSL_PRINTLOG_SHADER_SOURCE:
-			ri.Printf(printLevel, "Shader source:\n");
-			qglGetShaderiv(programOrShader, GL_SHADER_SOURCE_LENGTH, &maxLength);
-			break;
-	}
-
-	if (maxLength <= 0)
-	{
-		ri.Printf(printLevel, "None.\n");
-		return;
-	}
-
-	if (maxLength < 1023)
-		msg = msgPart;
-	else
-		msg = ri.Malloc(maxLength);
-
-	switch (type)
-	{
-		case GLSL_PRINTLOG_PROGRAM_INFO:
-			qglGetProgramInfoLog(programOrShader, maxLength, &maxLength, msg);
-			break;
-
-		case GLSL_PRINTLOG_SHADER_INFO:
-			qglGetShaderInfoLog(programOrShader, maxLength, &maxLength, msg);
-			break;
-
-		case GLSL_PRINTLOG_SHADER_SOURCE:
-			qglGetShaderSource(programOrShader, maxLength, &maxLength, msg);
-			break;
-	}
-
-	if (maxLength < 1023)
-	{
-		msgPart[maxLength + 1] = '\0';
-
-		ri.Printf(printLevel, "%s\n", msgPart);
-	}
-	else
-	{
-		for(i = 0; i < maxLength; i += 1023)
-		{
-			Q_strncpyz(msgPart, msg + i, sizeof(msgPart));
-
-			ri.Printf(printLevel, "%s", msgPart);
-		}
-
-		ri.Printf(printLevel, "\n");
-
-		ri.Free(msg);
-	}
-
-}
-
 static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *dest, int size )
 {
 	float fbufWidthScale, fbufHeightScale;
@@ -252,7 +169,7 @@ static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *
 	// HACK: abuse the GLSL preprocessor to turn GLSL 1.20 shaders into 1.30 ones
 	if(glRefConfig.glslMajorVersion > 1 || (glRefConfig.glslMajorVersion == 1 && glRefConfig.glslMinorVersion >= 30))
 	{
-		if (qglesMajorVersion >= 3 && glRefConfig.glslMajorVersion >= 3)
+		if (RHI_GLESMajorVersion() >= 3 && glRefConfig.glslMajorVersion >= 3)
 			Q_strcat(dest, size, "#version 300 es\n");
 		else if (glRefConfig.glslMajorVersion > 1 || (glRefConfig.glslMajorVersion == 1 && glRefConfig.glslMinorVersion >= 50))
 			Q_strcat(dest, size, "#version 150\n");
@@ -265,7 +182,7 @@ static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *
 			Q_strcat(dest, size, extra);
 		}
 
-		if (qglesMajorVersion >= 2)
+		if (RHI_GLESMajorVersion() >= 2)
 		{
 			Q_strcat(dest, size, "precision mediump float;\n");
 			Q_strcat(dest, size, "precision mediump sampler2DShadow;\n");
@@ -289,7 +206,7 @@ static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *
 	}
 	else
 	{
-		if (qglesMajorVersion >= 2)
+		if (RHI_GLESMajorVersion() >= 2)
 		{
 			Q_strcat(dest, size, "#version 100\n");
 
@@ -409,42 +326,6 @@ static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *
 	Q_strcat(dest, size, "#line 0\n");
 }
 
-static int GLSL_CompileGPUShader(GLuint program, GLuint *prevShader, const GLchar *buffer, int size, GLenum shaderType)
-{
-	GLint           compiled;
-	GLuint          shader;
-
-	shader = qglCreateShader(shaderType);
-
-	qglShaderSource(shader, 1, (const GLchar **)&buffer, &size);
-
-	// compile shader
-	qglCompileShader(shader);
-
-	// check if shader compiled
-	qglGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
-	if(!compiled)
-	{
-		GLSL_PrintLog(shader, GLSL_PRINTLOG_SHADER_SOURCE, qfalse);
-		GLSL_PrintLog(shader, GLSL_PRINTLOG_SHADER_INFO, qfalse);
-		ri.Error(ERR_DROP, "Couldn't compile shader");
-		return 0;
-	}
-
-	if (*prevShader)
-	{
-		qglDetachShader(program, *prevShader);
-		qglDeleteShader(*prevShader);
-	}
-
-	// attach shader to program
-	qglAttachShader(program, shader);
-
-	*prevShader = shader;
-
-	return 1;
-}
-
 static int GLSL_LoadGPUShaderText(const char *name, const char *fallback,
 	GLenum shaderType, char *dest, int destSize)
 {
@@ -508,38 +389,6 @@ static int GLSL_LoadGPUShaderText(const char *name, const char *fallback,
 	return result;
 }
 
-static void GLSL_LinkProgram(GLuint program)
-{
-	GLint           linked;
-
-	qglLinkProgram(program);
-
-	qglGetProgramiv(program, GL_LINK_STATUS, &linked);
-	if(!linked)
-	{
-		GLSL_PrintLog(program, GLSL_PRINTLOG_PROGRAM_INFO, qfalse);
-		ri.Error(ERR_DROP, "shaders failed to link");
-	}
-}
-
-static void GLSL_ShowProgramUniforms(GLuint program)
-{
-	int             i, count, size;
-	GLenum			type;
-	char            uniformName[1000];
-
-	// query the number of active uniforms
-	qglGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
-
-	// Loop over each of the active uniforms, and set their value
-	for(i = 0; i < count; i++)
-	{
-		qglGetActiveUniform(program, i, sizeof(uniformName), NULL, &size, &type, uniformName);
-
-		ri.Printf(PRINT_DEVELOPER, "active uniform: '%s'\n", uniformName);
-	}
-}
-
 static int GLSL_InitGPUShader2(shaderProgram_t * program, const char *name, int attribs, const char *vpCode, const char *fpCode)
 {
 	ri.Printf(PRINT_DEVELOPER, "------- GPU shader -------\n");
@@ -551,74 +400,7 @@ static int GLSL_InitGPUShader2(shaderProgram_t * program, const char *name, int 
 
 	Q_strncpyz(program->name, name, sizeof(program->name));
 
-	program->program = qglCreateProgram();
-	program->attribs = attribs;
-
-	if (!(GLSL_CompileGPUShader(program->program, &program->vertexShader, vpCode, strlen(vpCode), GL_VERTEX_SHADER)))
-	{
-		ri.Printf(PRINT_ALL, "GLSL_InitGPUShader2: Unable to load \"%s\" as GL_VERTEX_SHADER\n", name);
-		qglDeleteProgram(program->program);
-		return 0;
-	}
-
-	if(fpCode)
-	{
-		if(!(GLSL_CompileGPUShader(program->program, &program->fragmentShader, fpCode, strlen(fpCode), GL_FRAGMENT_SHADER)))
-		{
-			ri.Printf(PRINT_ALL, "GLSL_InitGPUShader2: Unable to load \"%s\" as GL_FRAGMENT_SHADER\n", name);
-			qglDeleteProgram(program->program);
-			return 0;
-		}
-	}
-
-	if(attribs & ATTR_POSITION)
-		qglBindAttribLocation(program->program, ATTR_INDEX_POSITION, "attr_Position");
-
-	if(attribs & ATTR_TEXCOORD)
-		qglBindAttribLocation(program->program, ATTR_INDEX_TEXCOORD, "attr_TexCoord0");
-
-	if(attribs & ATTR_LIGHTCOORD)
-		qglBindAttribLocation(program->program, ATTR_INDEX_LIGHTCOORD, "attr_TexCoord1");
-
-//  if(attribs & ATTR_TEXCOORD2)
-//      qglBindAttribLocation(program->program, ATTR_INDEX_TEXCOORD2, "attr_TexCoord2");
-
-//  if(attribs & ATTR_TEXCOORD3)
-//      qglBindAttribLocation(program->program, ATTR_INDEX_TEXCOORD3, "attr_TexCoord3");
-
-	if(attribs & ATTR_TANGENT)
-		qglBindAttribLocation(program->program, ATTR_INDEX_TANGENT, "attr_Tangent");
-
-	if(attribs & ATTR_NORMAL)
-		qglBindAttribLocation(program->program, ATTR_INDEX_NORMAL, "attr_Normal");
-
-	if(attribs & ATTR_COLOR)
-		qglBindAttribLocation(program->program, ATTR_INDEX_COLOR, "attr_Color");
-
-	if(attribs & ATTR_PAINTCOLOR)
-		qglBindAttribLocation(program->program, ATTR_INDEX_PAINTCOLOR, "attr_PaintColor");
-
-	if(attribs & ATTR_LIGHTDIRECTION)
-		qglBindAttribLocation(program->program, ATTR_INDEX_LIGHTDIRECTION, "attr_LightDirection");
-
-	if(attribs & ATTR_BONE_INDEXES)
-		qglBindAttribLocation(program->program, ATTR_INDEX_BONE_INDEXES, "attr_BoneIndexes");
-
-	if(attribs & ATTR_BONE_WEIGHTS)
-		qglBindAttribLocation(program->program, ATTR_INDEX_BONE_WEIGHTS, "attr_BoneWeights");
-
-	if(attribs & ATTR_POSITION2)
-		qglBindAttribLocation(program->program, ATTR_INDEX_POSITION2, "attr_Position2");
-
-	if(attribs & ATTR_NORMAL2)
-		qglBindAttribLocation(program->program, ATTR_INDEX_NORMAL2, "attr_Normal2");
-
-	if(attribs & ATTR_TANGENT2)
-		qglBindAttribLocation(program->program, ATTR_INDEX_TANGENT2, "attr_Tangent2");
-
-	GLSL_LinkProgram(program->program);
-
-	return 1;
+	return RHI_CreateProgram(program, attribs, vpCode, fpCode);
 }
 
 static int GLSL_InitGPUShader(shaderProgram_t * program, const char *name,
@@ -682,7 +464,7 @@ void GLSL_InitUniforms(shaderProgram_t *program)
 	size = 0;
 	for (i = 0; i < UNIFORM_COUNT; i++)
 	{
-		uniforms[i] = qglGetUniformLocation(program->program, uniformsInfo[i].name);
+		uniforms[i] = RHI_GetUniformLocation(program, uniformsInfo[i].name);
 
 		if (uniforms[i] == -1)
 			continue;
@@ -725,7 +507,7 @@ void GLSL_InitUniforms(shaderProgram_t *program)
 
 void GLSL_FinishGPUShader(shaderProgram_t *program)
 {
-	GLSL_ShowProgramUniforms(program->program);
+	RHI_ShowProgramUniforms(program);
 	GL_CheckErrors();
 }
 
@@ -750,7 +532,7 @@ void GLSL_SetUniformInt(shaderProgram_t *program, int uniformNum, GLint value)
 
 	*compare = value;
 
-	qglProgramUniform1iEXT(program->program, uniforms[uniformNum], value);
+	RHI_ProgramUniform1i(program, uniforms[uniformNum], value);
 }
 
 void GLSL_SetUniformFloat(shaderProgram_t *program, int uniformNum, GLfloat value)
@@ -774,7 +556,7 @@ void GLSL_SetUniformFloat(shaderProgram_t *program, int uniformNum, GLfloat valu
 
 	*compare = value;
 	
-	qglProgramUniform1fEXT(program->program, uniforms[uniformNum], value);
+	RHI_ProgramUniform1f(program, uniforms[uniformNum], value);
 }
 
 void GLSL_SetUniformVec2(shaderProgram_t *program, int uniformNum, const vec2_t v)
@@ -799,7 +581,7 @@ void GLSL_SetUniformVec2(shaderProgram_t *program, int uniformNum, const vec2_t 
 	compare[0] = v[0];
 	compare[1] = v[1];
 
-	qglProgramUniform2fEXT(program->program, uniforms[uniformNum], v[0], v[1]);
+	RHI_ProgramUniform2f(program, uniforms[uniformNum], v[0], v[1]);
 }
 
 void GLSL_SetUniformVec3(shaderProgram_t *program, int uniformNum, const vec3_t v)
@@ -823,7 +605,7 @@ void GLSL_SetUniformVec3(shaderProgram_t *program, int uniformNum, const vec3_t 
 
 	VectorCopy(v, compare);
 
-	qglProgramUniform3fEXT(program->program, uniforms[uniformNum], v[0], v[1], v[2]);
+	RHI_ProgramUniform3f(program, uniforms[uniformNum], v[0], v[1], v[2]);
 }
 
 void GLSL_SetUniformVec4(shaderProgram_t *program, int uniformNum, const vec4_t v)
@@ -847,7 +629,7 @@ void GLSL_SetUniformVec4(shaderProgram_t *program, int uniformNum, const vec4_t 
 
 	VectorCopy4(v, compare);
 
-	qglProgramUniform4fEXT(program->program, uniforms[uniformNum], v[0], v[1], v[2], v[3]);
+	RHI_ProgramUniform4f(program, uniforms[uniformNum], v[0], v[1], v[2], v[3]);
 }
 
 void GLSL_SetUniformFloat5(shaderProgram_t *program, int uniformNum, const vec5_t v)
@@ -871,7 +653,7 @@ void GLSL_SetUniformFloat5(shaderProgram_t *program, int uniformNum, const vec5_
 
 	VectorCopy5(v, compare);
 
-	qglProgramUniform1fvEXT(program->program, uniforms[uniformNum], 5, v);
+	RHI_ProgramUniform1fv(program, uniforms[uniformNum], 5, v);
 }
 
 void GLSL_SetUniformMat4(shaderProgram_t *program, int uniformNum, const mat4_t matrix)
@@ -895,7 +677,7 @@ void GLSL_SetUniformMat4(shaderProgram_t *program, int uniformNum, const mat4_t 
 
 	Mat4Copy(matrix, compare);
 
-	qglProgramUniformMatrix4fvEXT(program->program, uniforms[uniformNum], 1, GL_FALSE, matrix);
+	RHI_ProgramUniformMatrix4fv(program, uniforms[uniformNum], 1, matrix);
 }
 
 void GLSL_SetUniformMat4BoneMatrix(shaderProgram_t *program, int uniformNum, /*const*/ mat4_t *matrix, int numMatricies)
@@ -927,26 +709,14 @@ void GLSL_SetUniformMat4BoneMatrix(shaderProgram_t *program, int uniformNum, /*c
 
 	Com_Memcpy(compare, matrix, numMatricies * sizeof(mat4_t));
 
-	qglProgramUniformMatrix4fvEXT(program->program, uniforms[uniformNum], numMatricies, GL_FALSE, &matrix[0][0]);
+	RHI_ProgramUniformMatrix4fv(program, uniforms[uniformNum], numMatricies, &matrix[0][0]);
 }
 
 void GLSL_DeleteGPUShader(shaderProgram_t *program)
 {
 	if(program->program)
 	{
-		if (program->vertexShader)
-		{
-			qglDetachShader(program->program, program->vertexShader);
-			qglDeleteShader(program->vertexShader);
-		}
-
-		if (program->fragmentShader)
-		{
-			qglDetachShader(program->program, program->fragmentShader);
-			qglDeleteShader(program->fragmentShader);
-		}
-
-		qglDeleteProgram(program->program);
+		RHI_DeleteProgram(program);
 
 		if (program->uniformBuffer)
 		{
@@ -1418,7 +1188,7 @@ void GLSL_InitGPUShaders(void)
 		attribs = ATTR_POSITION | ATTR_TEXCOORD;
 		extradefines[0] = '\0';
 
-		if (qglesMajorVersion < 3 && glRefConfig.shadowSamplers)
+		if (RHI_GLESMajorVersion() < 3 && glRefConfig.shadowSamplers)
 		{
 			Q_strcat(extradefines, 1024, "#extension GL_EXT_shadow_samplers : enable\n");
 		}
@@ -1473,7 +1243,7 @@ void GLSL_InitGPUShaders(void)
 		attribs = ATTR_POSITION | ATTR_TEXCOORD;
 		extradefines[0] = '\0';
 
-		if (qglesMajorVersion < 3 && glRefConfig.standardDerivatives)
+		if (RHI_GLESMajorVersion() < 3 && glRefConfig.standardDerivatives)
 		{
 			Q_strcat(extradefines, 1024, "#extension GL_OES_standard_derivatives : enable\n");
 		}
@@ -1497,7 +1267,7 @@ void GLSL_InitGPUShaders(void)
 			attribs = ATTR_POSITION | ATTR_TEXCOORD;
 			extradefines[0] = '\0';
 
-			if (qglesMajorVersion < 3 && glRefConfig.standardDerivatives)
+			if (RHI_GLESMajorVersion() < 3 && glRefConfig.standardDerivatives)
 			{
 				Q_strcat(extradefines, 1024, "#extension GL_OES_standard_derivatives : enable\n");
 			}
@@ -1560,9 +1330,9 @@ void GLSL_ShutdownGPUShaders(void)
 	ri.Printf(PRINT_ALL, "------- GLSL_ShutdownGPUShaders -------\n");
 
 	for (i = 0; i < ATTR_INDEX_COUNT && i < glRefConfig.maxVertexAttribs; i++)
-		qglDisableVertexAttribArray(i);
+		RHI_EnableVertexAttrib(i, qfalse);
 
-	GL_BindNullProgram();
+	RHI_BindNullProgram();
 
 	for ( i = 0; i < GENERICDEF_COUNT; i++)
 		GLSL_DeleteGPUShader(&tr.genericShader[i]);
@@ -1608,7 +1378,7 @@ void GLSL_BindProgram(shaderProgram_t * program)
 		GLimp_LogComment(va("--- GLSL_BindProgram( %s ) ---\n", name));
 	}
 
-	if (GL_UseProgram(programObject))
+	if (RHI_BindProgram(programObject))
 		backEnd.pc.c_glslShaderBinds++;
 }
 

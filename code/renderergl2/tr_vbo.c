@@ -64,34 +64,7 @@ void R_VaoUnpackNormal(vec3_t v, int16_t *pack)
 
 void Vao_SetVertexPointers(vao_t *vao)
 {
-	int attribIndex;
-
-	// set vertex pointers
-	for (attribIndex = 0; attribIndex < ATTR_INDEX_COUNT; attribIndex++)
-	{
-		uint32_t attribBit = 1 << attribIndex;
-		vaoAttrib_t *vAtb = &vao->attribs[attribIndex];
-
-		if (vAtb->enabled)
-		{
-			qglVertexAttribPointer(attribIndex, vAtb->count, vAtb->type, vAtb->normalized, vAtb->stride, BUFFER_OFFSET(vAtb->offset));
-			if (glRefConfig.vertexArrayObject || !(glState.vertexAttribsEnabled & attribBit))
-				qglEnableVertexAttribArray(attribIndex);
-
-			if (!glRefConfig.vertexArrayObject || vao == tess.vao)
-				glState.vertexAttribsEnabled |= attribBit;
-		}
-		else
-		{
-			// don't disable vertex attribs when using vertex array objects
-			// Vao_SetVertexPointers is only called during init when using VAOs, and vertex attribs start disabled anyway
-			if (!glRefConfig.vertexArrayObject && (glState.vertexAttribsEnabled & attribBit))
-				qglDisableVertexAttribArray(attribIndex);
-
-			if (!glRefConfig.vertexArrayObject || vao == tess.vao)
-				glState.vertexAttribsEnabled &= ~attribBit;
-		}
-	}
+	RHI_SetVertexLayout(vao);
 }
 
 /*
@@ -102,16 +75,11 @@ R_CreateVao
 vao_t *R_CreateVao(const char *name, byte *vertexes, int vertexesSize, byte *indexes, int indexesSize, vaoUsage_t usage)
 {
 	vao_t          *vao;
-	int				glUsage;
 
 	switch (usage)
 	{
 		case VAO_USAGE_STATIC:
-			glUsage = GL_STATIC_DRAW;
-			break;
-
 		case VAO_USAGE_DYNAMIC:
-			glUsage = GL_DYNAMIC_DRAW;
 			break;
 
 		default:
@@ -138,27 +106,10 @@ vao_t *R_CreateVao(const char *name, byte *vertexes, int vertexesSize, byte *ind
 	Q_strncpyz(vao->name, name, sizeof(vao->name));
 
 
-	if (glRefConfig.vertexArrayObject)
-	{
-		qglGenVertexArrays(1, &vao->vao);
-		qglBindVertexArray(vao->vao);
-	}
-
-
 	vao->vertexesSize = vertexesSize;
-
-	qglGenBuffers(1, &vao->vertexesVBO);
-
-	qglBindBuffer(GL_ARRAY_BUFFER, vao->vertexesVBO);
-	qglBufferData(GL_ARRAY_BUFFER, vertexesSize, vertexes, glUsage);
-
-
 	vao->indexesSize = indexesSize;
 
-	qglGenBuffers(1, &vao->indexesIBO);
-
-	qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vao->indexesIBO);
-	qglBufferData(GL_ELEMENT_ARRAY_BUFFER, indexesSize, indexes, glUsage);
+	RHI_CreateVao(vao, vertexes, vertexesSize, indexes, indexesSize, usage);
 
 
 	glState.currentVao = vao;
@@ -181,8 +132,6 @@ vao_t *R_CreateVao2(const char *name, int numVertexes, srfVert_t *verts, int num
 	byte           *data;
 	int             dataSize;
 	int             dataOfs;
-
-	int				glUsage = GL_STATIC_DRAW;
 
 	if(!numVertexes || !numIndexes)
 		return NULL;
@@ -255,13 +204,6 @@ vao_t *R_CreateVao2(const char *name, int numVertexes, srfVert_t *verts, int num
 	vao->attribs[ATTR_INDEX_LIGHTDIRECTION].stride = dataSize;
 
 
-	if (glRefConfig.vertexArrayObject)
-	{
-		qglGenVertexArrays(1, &vao->vao);
-		qglBindVertexArray(vao->vao);
-	}
-
-
 	// create VBO
 	dataSize *= numVertexes;
 	data = ri.Hunk_AllocateTempMemory(dataSize);
@@ -300,19 +242,11 @@ vao_t *R_CreateVao2(const char *name, int numVertexes, srfVert_t *verts, int num
 
 	vao->vertexesSize = dataSize;
 
-	qglGenBuffers(1, &vao->vertexesVBO);
-
-	qglBindBuffer(GL_ARRAY_BUFFER, vao->vertexesVBO);
-	qglBufferData(GL_ARRAY_BUFFER, vao->vertexesSize, data, glUsage);
-
-
 	// create IBO
 	vao->indexesSize = numIndexes * sizeof(glIndex_t);
 
-	qglGenBuffers(1, &vao->indexesIBO);
-
-	qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vao->indexesIBO);
-	qglBufferData(GL_ELEMENT_ARRAY_BUFFER, vao->indexesSize, indexes, glUsage);
+	// create VAO, VBO and IBO
+	RHI_CreateVao(vao, data, vao->vertexesSize, indexes, vao->indexesSize, VAO_USAGE_STATIC);
 
 
 	Vao_SetVertexPointers(vao);
@@ -356,27 +290,7 @@ void R_BindVao(vao_t * vao)
 		glState.vertexAnimation = qfalse;
 		backEnd.pc.c_vaoBinds++;
 
-		if (glRefConfig.vertexArrayObject)
-		{
-			qglBindVertexArray(vao->vao);
-
-			// Intel Graphics doesn't save GL_ELEMENT_ARRAY_BUFFER binding with VAO binding.
-			if (glRefConfig.intelGraphics || vao == tess.vao)
-				qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vao->indexesIBO);
-
-			// tess VAO always has buffers bound
-			if (vao == tess.vao)
-				qglBindBuffer(GL_ARRAY_BUFFER, vao->vertexesVBO);
-		}
-		else
-		{
-			qglBindBuffer(GL_ARRAY_BUFFER, vao->vertexesVBO);
-			qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vao->indexesIBO);
-
-			// tess VAO doesn't have vertex pointers set until data is uploaded
-			if (vao != tess.vao)
-				Vao_SetVertexPointers(vao);
-		}
+		RHI_BindVao(vao);
 	}
 }
 
@@ -391,18 +305,7 @@ void R_BindNullVao(void)
 
 	if(glState.currentVao)
 	{
-		if (glRefConfig.vertexArrayObject)
-		{
-			qglBindVertexArray(0);
-
-			// why you no save GL_ELEMENT_ARRAY_BUFFER binding, Intel?
-			if (1) qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-		}
-		else
-		{
-			qglBindBuffer(GL_ARRAY_BUFFER, 0);
-			qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-		}
+		RHI_BindNullVao();
 		glState.currentVao = NULL;
 	}
 
@@ -522,18 +425,7 @@ void R_ShutdownVaos(void)
 	{
 		vao = tr.vaos[i];
 
-		if(vao->vao)
-			qglDeleteVertexArrays(1, &vao->vao);
-
-		if(vao->vertexesVBO)
-		{
-			qglDeleteBuffers(1, &vao->vertexesVBO);
-		}
-
-		if(vao->indexesIBO)
-		{
-			qglDeleteBuffers(1, &vao->indexesIBO);
-		}
+		RHI_DeleteVao(vao);
 	}
 
 	tr.numVaos = 0;
@@ -606,7 +498,7 @@ void RB_UpdateTessVao(unsigned int attribBits)
 		R_BindVao(tess.vao);
 
 		// orphan old vertex buffer so we don't stall on it
-		qglBufferData(GL_ARRAY_BUFFER, tess.vao->vertexesSize, NULL, GL_DYNAMIC_DRAW);
+		RHI_OrphanBuffer(RHI_BUFFER_VERTEX, tess.vao->vertexesSize);
 
 		// if nothing to set, set everything
 		if(!(attribBits & ATTR_BITS))
@@ -622,17 +514,17 @@ void RB_UpdateTessVao(unsigned int attribBits)
 			if (attribUpload & attribBit)
 			{
 				// note: tess has a VBO where stride == size
-				qglBufferSubData(GL_ARRAY_BUFFER, vAtb->offset, tess.numVertexes * vAtb->stride, tess.attribPointers[attribIndex]);
+				RHI_UpdateBuffer(RHI_BUFFER_VERTEX, vAtb->offset, tess.numVertexes * vAtb->stride, tess.attribPointers[attribIndex]);
 			}
 
 			if (attribBits & attribBit)
 			{
 				if (!glRefConfig.vertexArrayObject)
-					qglVertexAttribPointer(attribIndex, vAtb->count, vAtb->type, vAtb->normalized, vAtb->stride, BUFFER_OFFSET(vAtb->offset));
+					RHI_SetVertexAttrib(attribIndex, vAtb, 0);
 
 				if (!(glState.vertexAttribsEnabled & attribBit))
 				{
-					qglEnableVertexAttribArray(attribIndex);
+					RHI_EnableVertexAttrib(attribIndex, qtrue);
 					glState.vertexAttribsEnabled |= attribBit;
 				}
 			}
@@ -640,16 +532,16 @@ void RB_UpdateTessVao(unsigned int attribBits)
 			{
 				if ((glState.vertexAttribsEnabled & attribBit))
 				{
-					qglDisableVertexAttribArray(attribIndex);
+					RHI_EnableVertexAttrib(attribIndex, qfalse);
 					glState.vertexAttribsEnabled &= ~attribBit;
 				}
 			}
 		}
 
 		// orphan old index buffer so we don't stall on it
-		qglBufferData(GL_ELEMENT_ARRAY_BUFFER, tess.vao->indexesSize, NULL, GL_DYNAMIC_DRAW);
+		RHI_OrphanBuffer(RHI_BUFFER_INDEX, tess.vao->indexesSize);
 
-		qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, tess.numIndexes * sizeof(tess.indexes[0]), tess.indexes);
+		RHI_UpdateBuffer(RHI_BUFFER_INDEX, 0, tess.numIndexes * (int)sizeof(tess.indexes[0]), tess.indexes);
 	}
 }
 
@@ -800,15 +692,15 @@ void VaoCache_Commit(void)
 
 		if (vcq.vertexCommitSize)
 		{
-			qglBindBuffer(GL_ARRAY_BUFFER, vc.vao->vertexesVBO);
-			qglBufferSubData(GL_ARRAY_BUFFER, vc.vertexOffset, vcq.vertexCommitSize, vcq.vertexes);
+			RHI_BindBuffer(RHI_BUFFER_VERTEX, vc.vao->vertexesVBO);
+			RHI_UpdateBuffer(RHI_BUFFER_VERTEX, vc.vertexOffset, vcq.vertexCommitSize, vcq.vertexes);
 			vc.vertexOffset += vcq.vertexCommitSize;
 		}
 
 		if (vcq.indexCommitSize)
 		{
-			qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vc.vao->indexesIBO);
-			qglBufferSubData(GL_ELEMENT_ARRAY_BUFFER, vc.indexOffset, vcq.indexCommitSize, vcq.indexes);
+			RHI_BindBuffer(RHI_BUFFER_INDEX, vc.vao->indexesIBO);
+			RHI_UpdateBuffer(RHI_BUFFER_INDEX, vc.indexOffset, vcq.indexCommitSize, vcq.indexes);
 			vc.indexOffset += vcq.indexCommitSize;
 		}
 	}
@@ -818,7 +710,7 @@ void VaoCache_DrawElements(int numIndexes, int firstIndex)
 {
 	assert( glState.currentVao == vc.vao );
 
-	qglDrawElements(GL_TRIANGLES, numIndexes, glRefConfig.vaoCacheGlIndexType, BUFFER_OFFSET(firstIndex * glRefConfig.vaoCacheGlIndexSize));
+	RHI_DrawIndexed(numIndexes, firstIndex, (int)glRefConfig.vaoCacheGlIndexSize);
 }
 
 void VaoCache_Init(void)
@@ -958,15 +850,15 @@ void VaoCache_CheckAdd(qboolean *endSurface, qboolean *recycleVertexBuffer, qboo
 
 void VaoCache_RecycleVertexBuffer(void)
 {
-	qglBindBuffer(GL_ARRAY_BUFFER, vc.vao->vertexesVBO);
-	qglBufferData(GL_ARRAY_BUFFER, vc.vao->vertexesSize, NULL, GL_DYNAMIC_DRAW);
+	RHI_BindBuffer(RHI_BUFFER_VERTEX, vc.vao->vertexesVBO);
+	RHI_OrphanBuffer(RHI_BUFFER_VERTEX, vc.vao->vertexesSize);
 	vc.vertexOffset = 0;
 }
 
 void VaoCache_RecycleIndexBuffer(void)
 {
-	qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, vc.vao->indexesIBO);
-	qglBufferData(GL_ELEMENT_ARRAY_BUFFER, vc.vao->indexesSize, NULL, GL_DYNAMIC_DRAW);
+	RHI_BindBuffer(RHI_BUFFER_INDEX, vc.vao->indexesIBO);
+	RHI_OrphanBuffer(RHI_BUFFER_INDEX, vc.vao->indexesSize);
 	vc.indexOffset = 0;
 	vc.numSurfaces = 0;
 	vc.numBatches = 0;

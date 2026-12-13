@@ -46,7 +46,7 @@ void R_DrawElements( int numIndexes, int firstIndex )
 	}
 	else
 	{
-		qglDrawElements(GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, BUFFER_OFFSET(firstIndex * sizeof(glIndex_t)));
+		RHI_DrawIndexed(numIndexes, firstIndex, (int)sizeof(glIndex_t));
 	}
 }
 
@@ -113,7 +113,7 @@ static void DrawTris (shaderCommands_t *input) {
 	GL_BindToTMU( tr.whiteImage, TB_COLORMAP );
 
 	GL_State( GLS_POLYMODE_LINE | GLS_DEPTHMASK_TRUE );
-	qglDepthRange( 0, 0 );
+	RHI_SetDepthRange( 0, 0 );
 
 	{
 		shaderProgram_t *sp = &tr.textureColorShader;
@@ -129,7 +129,7 @@ static void DrawTris (shaderCommands_t *input) {
 		R_DrawElements(input->numIndexes, input->firstIndex);
 	}
 
-	qglDepthRange( 0, 1 );
+	RHI_SetDepthRange( 0, 1 );
 }
 
 
@@ -224,55 +224,9 @@ static void DrawNormals (shaderCommands_t *input) {
 		return;
 	}
 
-	// save bindings
-	GLint prevProg = 0, prevVao = 0, prevArrayBuf = 0;
-	qglGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
-	qglGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-	qglGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevArrayBuf);
-
-	GL_BindToTMU(tr.whiteImage, TB_COLORMAP);
-	GL_State(GLS_POLYMODE_LINE);
-	GLboolean prevDepthMask;
-	qglGetBooleanv(GL_DEPTH_WRITEMASK, &prevDepthMask);
-	qglDepthMask(GL_FALSE);
-
-
-	R_BindNullVao();
-
-	// temp VAO/VBO
-	GLuint vao = 0, vbo = 0;
-	qglGenVertexArrays(1, &vao);
-	qglBindVertexArray(vao);
-
-	qglGenBuffers(1, &vbo);
-	qglBindBuffer(GL_ARRAY_BUFFER, vbo);
-	qglBufferData(GL_ARRAY_BUFFER, sizeof(float) * 3 * numVerts, lineVertices, GL_STREAM_DRAW);
-
-	shaderProgram_t* program = &tr.textureColorShader;
-	GLSL_BindProgram(program);
-	GLSL_SetUniformMat4(program, UNIFORM_MODELVIEWPROJECTIONMATRIX, glState.modelviewProjection);
-
-	vec4_t white;
-	VectorSet4(white, 1, 1, 1, 1);
-	GLSL_SetUniformVec4(program, UNIFORM_COLOR, white);
-
-	// position at location 0 in this backend
-	qglEnableVertexAttribArray(ATTR_INDEX_POSITION);
-	qglVertexAttribPointer(ATTR_INDEX_POSITION, 3, GL_FLOAT, GL_FALSE, 0, (const void*)0);
-
-	qglDrawArrays(GL_LINES, 0, numVerts);
-
-	qglDisableVertexAttribArray(ATTR_INDEX_POSITION);
-
-	// restore
-	qglDepthMask(prevDepthMask);
-	qglBindBuffer(GL_ARRAY_BUFFER, prevArrayBuf);
-	qglBindVertexArray(prevVao);
-	qglDeleteBuffers(1, &vbo);
-	qglDeleteVertexArrays(1, &vao);
-
-	if (prevProg) qglUseProgram((GLuint)prevProg);
-	else          qglUseProgram(0);
+#ifdef RHI_DEBUG_DRAW
+	RHI_DebugDrawLines(lineVertices, numVerts);
+#endif
 
 	ri.Hunk_FreeTempMemory(lineVertices);
 }
@@ -1697,7 +1651,7 @@ void RB_StageIteratorGeneric( void )
 	// set polygon offset if necessary
 	if ( input->shader->polygonOffset )
 	{
-		qglEnable( GL_POLYGON_OFFSET_FILL );
+		RHI_SetPolygonOffset( qtrue );
 	}
 
 	//
@@ -1712,7 +1666,7 @@ void RB_StageIteratorGeneric( void )
 		//
 		if ( input->shader->polygonOffset )
 		{
-			qglDisable( GL_POLYGON_OFFSET_FILL );
+			RHI_SetPolygonOffset( qfalse );
 		}
 
 		return;
@@ -1732,7 +1686,7 @@ void RB_StageIteratorGeneric( void )
 		//
 		if ( input->shader->polygonOffset )
 		{
-			qglDisable( GL_POLYGON_OFFSET_FILL );
+			RHI_SetPolygonOffset( qfalse );
 		}
 
 		return;
@@ -1781,7 +1735,7 @@ void RB_StageIteratorGeneric( void )
 	//
 	if ( input->shader->polygonOffset )
 	{
-		qglDisable( GL_POLYGON_OFFSET_FILL );
+		RHI_SetPolygonOffset( qfalse );
 	}
 }
 

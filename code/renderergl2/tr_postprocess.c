@@ -281,9 +281,7 @@ static qboolean RB_UpdateSunFlareVis(void)
 		int iter;
 		for (iter=0 ; ; ++iter)
 		{
-			GLint available = 0;
-			qglGetQueryObjectiv(tr.sunFlareQuery[tr.sunFlareQueryIndex], GL_QUERY_RESULT_AVAILABLE, &available);
-			if (available)
+			if (RHI_QueryResultAvailable(tr.sunFlareQuery[tr.sunFlareQueryIndex]))
 				break;
 		}
 
@@ -292,7 +290,7 @@ static qboolean RB_UpdateSunFlareVis(void)
 	
 	// Note: On desktop OpenGL this is a sample count (glRefConfig.occlusionQueryTarget == GL_SAMPLES_PASSED)
 	// but on OpenGL ES this is a boolean (glRefConfig.occlusionQueryTarget == GL_ANY_SAMPLES_PASSED)
-	qglGetQueryObjectuiv(tr.sunFlareQuery[tr.sunFlareQueryIndex], GL_QUERY_RESULT, &sampleCount);
+	sampleCount = RHI_GetQueryResult(tr.sunFlareQuery[tr.sunFlareQueryIndex]);
 	return sampleCount > 0;
 }
 
@@ -468,9 +466,9 @@ void RB_GaussianBlur(FBO_t *srcFbo, FBO_t *dstFbo, float blur)
 		FBO_FastBlit(tr.quarterFbo[0], NULL, tr.textureScratchFbo[0], NULL, GL_COLOR_BUFFER_BIT, GL_LINEAR);
 
 		// set the alpha channel
-		qglColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+		RHI_SetColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
 		FBO_BlitFromTexture(tr.whiteImage, NULL, NULL, tr.textureScratchFbo[0], NULL, NULL, color, GLS_DEPTHTEST_DISABLE);
-		qglColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+		RHI_SetColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
 		// blur the tiny buffer horizontally and vertically
 		RB_HBlur(tr.textureScratchFbo[0], tr.textureScratchFbo[1], factor);

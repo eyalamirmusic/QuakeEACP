@@ -22,7 +22,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_image.c
 #include "tr_local.h"
 
-#include "tr_dsa.h"
 
 static byte			 s_intensitytable[256];
 static unsigned char s_gammatable[256];
@@ -116,8 +115,7 @@ void GL_TextureMode( const char *string ) {
 	for ( i = 0 ; i < tr.numImages ; i++ ) {
 		glt = tr.images[ i ];
 		if ( glt->flags & IMGFLAG_MIPMAP && !(glt->flags & IMGFLAG_CUBEMAP)) {
-			qglTextureParameterfEXT(glt->texnum, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, gl_filter_min);
-			qglTextureParameterfEXT(glt->texnum, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, gl_filter_max);
+			RHI_SetTextureFilter(glt->texnum, GL_TEXTURE_2D, gl_filter_min, gl_filter_max);
 		}
 	}
 }
@@ -1958,7 +1956,7 @@ static void RawImage_UploadToRgtc2Texture(GLuint texture, int miplevel, int x, i
 	}
 
 	// FIXME: Won't work for x/y that aren't multiples of 4.
-	qglCompressedTextureSubImage2DEXT(texture, GL_TEXTURE_2D, miplevel, x, y, width, height, GL_COMPRESSED_RG_RGTC2, size, compressedData);
+	RHI_CompressedTextureSubImage2D(texture, GL_TEXTURE_2D, miplevel, x, y, width, height, GL_COMPRESSED_RG_RGTC2, size, compressedData);
 
 	ri.Hunk_FreeTempMemory(compressedData);
 }
@@ -2031,7 +2029,7 @@ static void RawImage_UploadTexture(GLuint texture, byte *data, int x, int y, int
 	qboolean lastMip = qfalse;
 	byte *formatBuffer = NULL;
 
-	if (qglesMajorVersion && rgba8 && (dataFormat != GL_RGBA || dataType != GL_UNSIGNED_BYTE))
+	if (RHI_GLESMajorVersion() && rgba8 && (dataFormat != GL_RGBA || dataType != GL_UNSIGNED_BYTE))
 	{
 		formatBuffer = ri.Hunk_AllocateTempMemory(4 * width * height);
 	}
@@ -2044,7 +2042,7 @@ static void RawImage_UploadTexture(GLuint texture, byte *data, int x, int y, int
 
 		if (!rgba)
 		{
-			qglCompressedTextureSubImage2DEXT(texture, target, miplevel, x, y, width, height, picFormat, size, data);
+			RHI_CompressedTextureSubImage2D(texture, target, miplevel, x, y, width, height, picFormat, size, data);
 		}
 		else
 		{
@@ -2056,17 +2054,17 @@ static void RawImage_UploadTexture(GLuint texture, byte *data, int x, int y, int
 			else if (formatBuffer)
 			{
 				R_ConvertTextureFormat(data, width, height, dataFormat, dataType, formatBuffer);
-				qglTextureSubImage2DEXT(texture, target, miplevel, x, y, width, height, dataFormat, dataType, formatBuffer);
+				RHI_TextureSubImage2D(texture, target, miplevel, x, y, width, height, dataFormat, dataType, formatBuffer);
 			}
 			else
-				qglTextureSubImage2DEXT(texture, target, miplevel, x, y, width, height, dataFormat, dataType, data);
+				RHI_TextureSubImage2D(texture, target, miplevel, x, y, width, height, dataFormat, dataType, data);
 		}
 
 		if (!lastMip && numMips < 2)
 		{
 			if (glRefConfig.framebufferObject)
 			{
-				qglGenerateTextureMipmapEXT(texture, target);
+				RHI_GenerateMipmaps(texture, target);
 				break;
 			}
 			else if (rgba8)
@@ -2187,7 +2185,7 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 	}
 
 	image = tr.images[tr.numImages] = ri.Hunk_Alloc( sizeof( image_t ), h_low );
-	qglGenTextures(1, &image->texnum);
+	RHI_CreateTexture(&image->texnum);
 	tr.numImages++;
 
 	image->type = type;
@@ -2209,7 +2207,7 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 	dataType = picFormat == GL_RGBA16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
 
 	// Convert image data format for OpenGL ES, data is converted for each mip level
-	if (qglesMajorVersion)
+	if (RHI_GLESMajorVersion())
 	{
 		switch (internalFormat)
 		{
@@ -2287,11 +2285,11 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 			int i;
 
 			for (i = 0; i < 6; i++)
-				qglTextureImage2DEXT(image->texnum, GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, miplevel, internalFormat, mipWidth, mipHeight, 0, dataFormat, dataType, NULL);
+				RHI_TextureImage2D(image->texnum, GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, miplevel, internalFormat, mipWidth, mipHeight, dataFormat, dataType, NULL);
 		}
 		else
 		{
-			qglTextureImage2DEXT(image->texnum, GL_TEXTURE_2D, miplevel, internalFormat, mipWidth, mipHeight, 0, dataFormat, dataType, NULL);
+			RHI_TextureImage2D(image->texnum, GL_TEXTURE_2D, miplevel, internalFormat, mipWidth, mipHeight, dataFormat, dataType, NULL);
 		}
 
 		mipWidth  = MAX(1, mipWidth >> 1);
@@ -2308,14 +2306,13 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 		ri.Hunk_FreeTempMemory(resampledBuffer);
 
 	// Set all necessary texture parameters.
-	qglTextureParameterfEXT(image->texnum, textureTarget, GL_TEXTURE_WRAP_S, glWrapClampMode);
-	qglTextureParameterfEXT(image->texnum, textureTarget, GL_TEXTURE_WRAP_T, glWrapClampMode);
+	RHI_SetTextureWrap(image->texnum, textureTarget, glWrapClampMode);
 
 	if (cubemap)
-		qglTextureParameteriEXT(image->texnum, textureTarget, GL_TEXTURE_WRAP_R, glWrapClampMode);
+		RHI_SetTextureWrapR(image->texnum, textureTarget, glWrapClampMode);
 
 	if (textureFilterAnisotropic && !cubemap)
-		qglTextureParameteriEXT(image->texnum, textureTarget, GL_TEXTURE_MAX_ANISOTROPY_EXT,
+		RHI_SetTextureAnisotropy(image->texnum, textureTarget,
 			mipmap ? (GLint)Com_Clamp(1, maxAnisotropy, r_ext_max_anisotropy->integer) : 1);
 
 	switch(internalFormat)
@@ -2327,14 +2324,12 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 			// Fix for sampling depth buffer on old nVidia cards.
 			// from http://www.idevgames.com/forums/thread-4141-post-34844.html#pid34844
 			if ( !QGL_VERSION_ATLEAST( 3, 0 ) ) {
-				qglTextureParameterfEXT(image->texnum, textureTarget, GL_DEPTH_TEXTURE_MODE, GL_LUMINANCE);
+				RHI_SetTextureDepthLuminance(image->texnum, textureTarget);
 			}
-			qglTextureParameterfEXT(image->texnum, textureTarget, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-			qglTextureParameterfEXT(image->texnum, textureTarget, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+			RHI_SetTextureFilter(image->texnum, textureTarget, GL_NEAREST, GL_NEAREST);
 			break;
 		default:
-			qglTextureParameterfEXT(image->texnum, textureTarget, GL_TEXTURE_MIN_FILTER, mipmap ? gl_filter_min : GL_LINEAR);
-			qglTextureParameterfEXT(image->texnum, textureTarget, GL_TEXTURE_MAG_FILTER, mipmap ? gl_filter_max : GL_LINEAR);
+			RHI_SetTextureFilter(image->texnum, textureTarget, mipmap ? gl_filter_min : GL_LINEAR, mipmap ? gl_filter_max : GL_LINEAR);
 			break;
 	}
 
@@ -2932,8 +2927,7 @@ void R_CreateBuiltinImages( void ) {
 		for( x = 0; x < MAX_DRAWN_PSHADOWS; x++)
 		{
 			tr.pshadowMaps[x] = R_CreateImage(va("*shadowmap%i", x), NULL, PSHADOW_MAP_SIZE, PSHADOW_MAP_SIZE, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_DEPTH_COMPONENT24);
-			//qglTextureParameterfEXT(tr.pshadowMaps[x]->texnum, GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
-			//qglTextureParameterfEXT(tr.pshadowMaps[x]->texnum, GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+			//RHI_SetTextureCompare(tr.pshadowMaps[x]->texnum, GL_TEXTURE_2D);
 		}
 
 		if (r_sunlightMode->integer)
@@ -2941,8 +2935,7 @@ void R_CreateBuiltinImages( void ) {
 			for ( x = 0; x < 4; x++)
 			{
 				tr.sunShadowDepthImage[x] = R_CreateImage(va("*sunshadowdepth%i", x), NULL, r_shadowMapSize->integer, r_shadowMapSize->integer, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_DEPTH_COMPONENT24);
-				qglTextureParameterfEXT(tr.sunShadowDepthImage[x]->texnum, GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
-				qglTextureParameterfEXT(tr.sunShadowDepthImage[x]->texnum, GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+				RHI_SetTextureCompare(tr.sunShadowDepthImage[x]->texnum, GL_TEXTURE_2D);
 			}
 
 			tr.screenShadowImage = R_CreateImage("*screenShadow", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_RGBA8);
@@ -3050,13 +3043,13 @@ void R_DeleteTextures( void ) {
 	int		i;
 
 	for ( i=0; i<tr.numImages ; i++ ) {
-		qglDeleteTextures( 1, &tr.images[i]->texnum );
+		RHI_DeleteTexture( &tr.images[i]->texnum );
 	}
 	Com_Memset( tr.images, 0, sizeof( tr.images ) );
 
 	tr.numImages = 0;
 
-	GL_BindNullTextures();
+	RHI_BindNullTextures();
 }
 
 /*

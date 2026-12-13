@@ -2526,5 +2526,6 @@ void RE_TakeVideoFrame( int width, int height,
 
 void R_ConvertTextureFormat( const byte *in, int width, int height, GLenum format, GLenum type, byte *out );
 
+#include "tr_rhi.h"
 
 #endif //TR_LOCAL_H

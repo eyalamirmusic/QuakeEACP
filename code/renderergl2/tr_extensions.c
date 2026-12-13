@@ -28,7 +28,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #endif
 
 #include "tr_local.h"
-#include "tr_dsa.h"
+#include "tr_rhi_gl_dsa.h"
 
 void GLimp_InitExtraExtensions(void)
 {

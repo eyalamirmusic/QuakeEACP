@@ -294,7 +294,7 @@ void RB_TestFlare( flare_t *f ) {
 	}
 
 	// read back the z buffer contents
-	qglReadPixels( f->windowX, f->windowY, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth );
+	RHI_ReadPixels( f->windowX, f->windowY, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth );
 
 	// if we're doing multisample rendering, switch to the old FBO
 	if (tr.msaaResolveFbo)
@@ -492,7 +492,7 @@ void RB_RenderFlares (void) {
 	}
 
 	if ( r_flares->modified ) {
-		if ( qglesMajorVersion >= 1 && !glRefConfig.readDepth ) {
+		if ( RHI_GLESMajorVersion() >= 1 && !glRefConfig.readDepth ) {
 			ri.Printf( PRINT_WARNING, "OpenGL ES needs GL_NV_read_depth to read depth to determine if flares are visible\n" );
 			ri.Cvar_Set( "r_flares", "0" );
 		}

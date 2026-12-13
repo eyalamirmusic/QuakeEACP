@@ -22,9 +22,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_init.c -- functions that are not called every frame
 
 #include "tr_local.h"
-
-#include "tr_dsa.h"
 #include "../renderercommon/tr_gate.h"
+
 
 glconfig_t  glConfig;
 glRefConfig_t glRefConfig;
@@ -262,40 +261,8 @@ static void InitOpenGL( void )
 	
 	if ( glConfig.vidWidth == 0 )
 	{
-		GLint		temp;
-		
 		GLimp_Init( qfalse );
-		GLimp_InitExtraExtensions();
-
-		glConfig.textureEnvAddAvailable = qtrue;
-
-		// OpenGL driver constants
-		qglGetIntegerv( GL_MAX_TEXTURE_SIZE, &temp );
-		glConfig.maxTextureSize = temp;
-
-		// stubbed or broken drivers may have reported 0...
-		if ( glConfig.maxTextureSize <= 0 ) 
-		{
-			glConfig.maxTextureSize = 0;
-		}
-
-		qglGetIntegerv( GL_MAX_TEXTURE_IMAGE_UNITS, &temp );
-		glConfig.numTextureUnits = temp;
-
-		qglGetIntegerv( GL_MAX_VERTEX_ATTRIBS, &temp );
-		glRefConfig.maxVertexAttribs = temp;
-
-		// reserve 160 components for other uniforms
-		if ( qglesMajorVersion ) {
-			qglGetIntegerv( GL_MAX_VERTEX_UNIFORM_VECTORS, &temp );
-			temp *= 4;
-		} else {
-			qglGetIntegerv( GL_MAX_VERTEX_UNIFORM_COMPONENTS, &temp );
-		}
-		glRefConfig.glslMaxAnimatedBones = Com_Clamp( 0, IQM_MAX_JOINTS, ( temp - 160 ) / 16 );
-		if ( glRefConfig.glslMaxAnimatedBones < 12 ) {
-			glRefConfig.glslMaxAnimatedBones = 0;
-		}
+		RHI_InitCapabilities();
 	}
 
 	// check for GLSL function textureCubeLod()
@@ -314,41 +281,7 @@ GL_CheckErrors
 ==================
 */
 void GL_CheckErrs( char *file, int line ) {
-	int		err;
-	char	s[64];
-
-	err = qglGetError();
-	if ( err == GL_NO_ERROR ) {
-		return;
-	}
-	if ( r_ignoreGLErrors->integer ) {
-		return;
-	}
-	switch( err ) {
-		case GL_INVALID_ENUM:
-			strcpy( s, "GL_INVALID_ENUM" );
-			break;
-		case GL_INVALID_VALUE:
-			strcpy( s, "GL_INVALID_VALUE" );
-			break;
-		case GL_INVALID_OPERATION:
-			strcpy( s, "GL_INVALID_OPERATION" );
-			break;
-		case GL_STACK_OVERFLOW:
-			strcpy( s, "GL_STACK_OVERFLOW" );
-			break;
-		case GL_STACK_UNDERFLOW:
-			strcpy( s, "GL_STACK_UNDERFLOW" );
-			break;
-		case GL_OUT_OF_MEMORY:
-			strcpy( s, "GL_OUT_OF_MEMORY" );
-			break;
-		default:
-			Com_sprintf( s, sizeof(s), "%i", err);
-			break;
-	}
-
-	ri.Error( ERR_FATAL, "GL_CheckErrors: %s in %s at line %d", s , file, line);
+	RHI_CheckErrors( file, line );
 }
 
 
@@ -467,7 +400,7 @@ byte *RB_ReadPixels(int x, int y, int width, int height, size_t *offset, int *pa
 	GLint packAlign, format;
 
 	// OpenGL ES is only required to support reading GL_RGBA
-	if (qglesMajorVersion >= 1) {
+	if (RHI_GLESMajorVersion() >= 1) {
 		format = GL_RGBA;
 		bytesPerPixel = 4;
 	} else {
@@ -475,7 +408,7 @@ byte *RB_ReadPixels(int x, int y, int width, int height, size_t *offset, int *pa
 		bytesPerPixel = 3;
 	}
 
-	qglGetIntegerv(GL_PACK_ALIGNMENT, &packAlign);
+	packAlign = RHI_GetPackAlignment();
 
 	linelen = width * bytesPerPixel;
 	padwidth = PAD(linelen, packAlign);
@@ -484,7 +417,7 @@ byte *RB_ReadPixels(int x, int y, int width, int height, size_t *offset, int *pa
 	buffer = ri.Hunk_AllocateTempMemory(padwidth * height + *offset + packAlign - 1);
 
 	bufstart = PADP((intptr_t) buffer + *offset, packAlign);
-	qglReadPixels(x, y, width, height, format, GL_UNSIGNED_BYTE, bufstart);
+	RHI_ReadPixels(x, y, width, height, format, GL_UNSIGNED_BYTE, bufstart);
 
 	linelen = width * 3;
 
@@ -922,7 +855,7 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 	cmd = (const videoFrameCommand_t *)data;
 	
 	// OpenGL ES is only required to support reading GL_RGBA
-	if (qglesMajorVersion >= 1) {
+	if (RHI_GLESMajorVersion() >= 1) {
 		format = GL_RGBA;
 		bytesPerPixel = 4;
 	} else {
@@ -930,7 +863,7 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 		bytesPerPixel = 3;
 	}
 
-	qglGetIntegerv(GL_PACK_ALIGNMENT, &packAlign);
+	packAlign = RHI_GetPackAlignment();
 
 	linelen = cmd->width * bytesPerPixel;
 
@@ -946,7 +879,7 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 
 	cBuf = PADP(cmd->captureBuffer, packAlign);
 		
-	qglReadPixels(0, 0, cmd->width, cmd->height, format,
+	RHI_ReadPixels(0, 0, cmd->width, cmd->height, format,
 		GL_UNSIGNED_BYTE, cBuf);
 
 	memcount = padwidth * cmd->height;
@@ -1016,52 +949,7 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 */
 void GL_SetDefaultState( void )
 {
-	qglClearDepth( 1.0f );
-
-	qglCullFace(GL_FRONT);
-
-	GL_BindNullTextures();
-
-	if (glRefConfig.framebufferObject)
-		GL_BindNullFramebuffers();
-
-	GL_TextureMode( r_textureMode->string );
-
-	//qglShadeModel( GL_SMOOTH );
-	qglDepthFunc( GL_LEQUAL );
-
-	//
-	// make sure our GL state vector is set correctly
-	//
-	glState.glStateBits = GLS_DEPTHTEST_DISABLE | GLS_DEPTHMASK_TRUE;
-	glState.storedGlState = 0;
-	glState.faceCulling = CT_TWO_SIDED;
-	glState.faceCullFront = qtrue;
-
-	GL_BindNullProgram();
-
-	if (glRefConfig.vertexArrayObject)
-		qglBindVertexArray(0);
-
-	qglBindBuffer(GL_ARRAY_BUFFER, 0);
-	qglBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-	glState.currentVao = NULL;
-	glState.vertexAttribsEnabled = 0;
-
-	qglPolygonMode (GL_FRONT_AND_BACK, GL_FILL);
-	qglDepthMask( GL_TRUE );
-	qglDisable( GL_DEPTH_TEST );
-	qglEnable( GL_SCISSOR_TEST );
-	qglDisable( GL_CULL_FACE );
-	qglDisable( GL_BLEND );
-
-	if (glRefConfig.seamlessCubeMap)
-		qglEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
-
-	// GL_POLYGON_OFFSET_FILL will be glEnable()d when this is used
-	qglPolygonOffset( r_offsetFactor->value, r_offsetUnits->value );
-
-	qglClearColor( 0.0f, 0.0f, 0.0f, 1.0f );	// FIXME: get color of sky
+	RHI_SetDefaultState();
 }
 
 /*
@@ -1108,22 +996,7 @@ void GfxInfo_f( void )
 	ri.Printf( PRINT_ALL, "GL_RENDERER: %s\n", glConfig.renderer_string );
 	ri.Printf( PRINT_ALL, "GL_VERSION: %s\n", glConfig.version_string );
 	ri.Printf( PRINT_ALL, "GL_EXTENSIONS: " );
-	// glConfig.extensions_string is a limited length so get the full list directly
-	if ( qglGetStringi )
-	{
-		GLint numExtensions;
-		int i;
-
-		qglGetIntegerv( GL_NUM_EXTENSIONS, &numExtensions );
-		for ( i = 0; i < numExtensions; i++ )
-		{
-			ri.Printf( PRINT_ALL, "%s ", qglGetStringi( GL_EXTENSIONS, i ) );
-		}
-	}
-	else
-	{
-		R_PrintLongString( (char *) qglGetString( GL_EXTENSIONS ) );
-	}
+	RHI_PrintExtensions();
 	ri.Printf( PRINT_ALL, "\n" );
 	ri.Printf( PRINT_ALL, "GL_MAX_TEXTURE_SIZE: %d\n", glConfig.maxTextureSize );
 	ri.Printf( PRINT_ALL, "GL_MAX_TEXTURE_IMAGE_UNITS: %d\n", glConfig.numTextureUnits );
@@ -1149,7 +1022,7 @@ void GfxInfo_f( void )
 	ri.Printf( PRINT_ALL, "texturemode: %s\n", r_textureMode->string );
 	ri.Printf( PRINT_ALL, "picmip: %d\n", r_picmip->integer );
 	ri.Printf( PRINT_ALL, "texture bits: %d\n", r_texturebits->integer );
-	ri.Printf( PRINT_ALL, "compiled vertex arrays: %s\n", enablestrings[qglLockArraysEXT != 0 ] );
+	ri.Printf( PRINT_ALL, "compiled vertex arrays: %s\n", enablestrings[RHI_HasCompiledVertexArrays() != 0 ] );
 	ri.Printf( PRINT_ALL, "texenv add: %s\n", enablestrings[glConfig.textureEnvAddAvailable != 0] );
 	ri.Printf( PRINT_ALL, "compressed textures: %s\n", enablestrings[glConfig.textureCompression!=TC_NONE] );
 	if ( r_vertexLight->integer || glConfig.hardwareType == GLHW_PERMEDIA2 )
@@ -1176,49 +1049,7 @@ GfxMemInfo_f
 */
 void GfxMemInfo_f( void ) 
 {
-	switch (glRefConfig.memInfo)
-	{
-		case MI_NONE:
-		{
-			ri.Printf(PRINT_ALL, "No extension found for GPU memory info.\n");
-		}
-		break;
-		case MI_NVX:
-		{
-			int value;
-
-			qglGetIntegerv(GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, &value);
-			ri.Printf(PRINT_ALL, "GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX: %ikb\n", value);
-
-			qglGetIntegerv(GL_GPU_MEMORY_INFO_TOTAL_AVAILABLE_MEMORY_NVX, &value);
-			ri.Printf(PRINT_ALL, "GPU_MEMORY_INFO_TOTAL_AVAILABLE_MEMORY_NVX: %ikb\n", value);
-
-			qglGetIntegerv(GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX, &value);
-			ri.Printf(PRINT_ALL, "GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX: %ikb\n", value);
-
-			qglGetIntegerv(GL_GPU_MEMORY_INFO_EVICTION_COUNT_NVX, &value);
-			ri.Printf(PRINT_ALL, "GPU_MEMORY_INFO_EVICTION_COUNT_NVX: %i\n", value);
-
-			qglGetIntegerv(GL_GPU_MEMORY_INFO_EVICTED_MEMORY_NVX, &value);
-			ri.Printf(PRINT_ALL, "GPU_MEMORY_INFO_EVICTED_MEMORY_NVX: %ikb\n", value);
-		}
-		break;
-		case MI_ATI:
-		{
-			// GL_ATI_meminfo
-			int value[4];
-
-			qglGetIntegerv(GL_VBO_FREE_MEMORY_ATI, &value[0]);
-			ri.Printf(PRINT_ALL, "VBO_FREE_MEMORY_ATI: %ikb total %ikb largest aux: %ikb total %ikb largest\n", value[0], value[1], value[2], value[3]);
-
-			qglGetIntegerv(GL_TEXTURE_FREE_MEMORY_ATI, &value[0]);
-			ri.Printf(PRINT_ALL, "TEXTURE_FREE_MEMORY_ATI: %ikb total %ikb largest aux: %ikb total %ikb largest\n", value[0], value[1], value[2], value[3]);
-
-			qglGetIntegerv(GL_RENDERBUFFER_FREE_MEMORY_ATI, &value[0]);
-			ri.Printf(PRINT_ALL, "RENDERBUFFER_FREE_MEMORY_ATI: %ikb total %ikb largest aux: %ikb total %ikb largest\n", value[0], value[1], value[2], value[3]);
-		}
-		break;
-	}
+	RHI_PrintMemInfo();
 }
 
 /*
@@ -1467,7 +1298,7 @@ void R_InitQueries(void)
 		return;
 
 	if (r_drawSunRays->integer)
-		qglGenQueries(ARRAY_LEN(tr.sunFlareQuery), tr.sunFlareQuery);
+		RHI_CreateQueries(ARRAY_LEN(tr.sunFlareQuery), tr.sunFlareQuery);
 }
 
 void R_ShutDownQueries(void)
@@ -1476,7 +1307,7 @@ void R_ShutDownQueries(void)
 		return;
 
 	if (r_drawSunRays->integer)
-		qglDeleteQueries(ARRAY_LEN(tr.sunFlareQuery), tr.sunFlareQuery);
+		RHI_DeleteQueries(ARRAY_LEN(tr.sunFlareQuery), tr.sunFlareQuery);
 }
 
 /*
@@ -1575,7 +1406,7 @@ void R_Init( void ) {
 	R_InitQueries();
 
 
-	err = qglGetError();
+	err = RHI_GetError();
 	if ( err != GL_NO_ERROR )
 		ri.Printf (PRINT_ALL, "glGetError() = 0x%x\n", err);
 

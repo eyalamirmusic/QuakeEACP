@@ -23,7 +23,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_fbo.c
 #include "tr_local.h"
 
-#include "tr_dsa.h"
 
 /*
 =============
@@ -32,44 +31,7 @@ R_CheckFBO
 */
 qboolean R_CheckFBO(const FBO_t * fbo)
 {
-	GLenum code = qglCheckNamedFramebufferStatusEXT(fbo->frameBuffer, GL_FRAMEBUFFER);
-
-	if(code == GL_FRAMEBUFFER_COMPLETE)
-		return qtrue;
-
-	// an error occurred
-	switch (code)
-	{
-		case GL_FRAMEBUFFER_UNSUPPORTED:
-			ri.Printf(PRINT_WARNING, "R_CheckFBO: (%s) Unsupported framebuffer format\n", fbo->name);
-			break;
-
-		case GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT:
-			ri.Printf(PRINT_WARNING, "R_CheckFBO: (%s) Framebuffer incomplete attachment\n", fbo->name);
-			break;
-
-		case GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT:
-			ri.Printf(PRINT_WARNING, "R_CheckFBO: (%s) Framebuffer incomplete, missing attachment\n", fbo->name);
-			break;
-
-		case GL_FRAMEBUFFER_INCOMPLETE_DRAW_BUFFER:
-			ri.Printf(PRINT_WARNING, "R_CheckFBO: (%s) Framebuffer incomplete, missing draw buffer\n", fbo->name);
-			break;
-
-		case GL_FRAMEBUFFER_INCOMPLETE_READ_BUFFER:
-			ri.Printf(PRINT_WARNING, "R_CheckFBO: (%s) Framebuffer incomplete, missing read buffer\n", fbo->name);
-			break;
-
-		case GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE:
-			ri.Printf(PRINT_WARNING, "R_CheckFBO: (%s) Framebuffer incomplete multisample\n", fbo->name);
-			break;
-
-		default:
-			ri.Printf(PRINT_WARNING, "R_CheckFBO: (%s) unknown error 0x%X\n", fbo->name, code);
-			break;
-	}
-
-	return qfalse;
+	return RHI_CheckFramebuffer(fbo);
 }
 
 /*
@@ -107,7 +69,7 @@ FBO_t          *FBO_Create(const char *name, int width, int height)
 	fbo->width = width;
 	fbo->height = height;
 
-	qglGenFramebuffers(1, &fbo->frameBuffer);
+	RHI_CreateFramebuffer(fbo);
 
 	return fbo;
 }
@@ -119,81 +81,7 @@ FBO_CreateBuffer
 */
 void FBO_CreateBuffer(FBO_t *fbo, int format, int index, int multisample)
 {
-	uint32_t *pRenderBuffer;
-	GLenum attachment;
-	qboolean absent;
-
-	switch(format)
-	{
-		case GL_RGB:
-		case GL_RGBA:
-		case GL_RGB8:
-		case GL_RGBA8:
-		case GL_RGB16F_ARB:
-		case GL_RGBA16F_ARB:
-		case GL_RGB32F_ARB:
-		case GL_RGBA32F_ARB:
-			fbo->colorFormat = format;
-			pRenderBuffer = &fbo->colorBuffers[index];
-			attachment = GL_COLOR_ATTACHMENT0 + index;
-			break;
-
-		case GL_DEPTH_COMPONENT:
-		case GL_DEPTH_COMPONENT16_ARB:
-		case GL_DEPTH_COMPONENT24_ARB:
-		case GL_DEPTH_COMPONENT32_ARB:
-			fbo->depthFormat = format;
-			pRenderBuffer = &fbo->depthBuffer;
-			attachment = GL_DEPTH_ATTACHMENT;
-			break;
-
-		case GL_STENCIL_INDEX:
-		case GL_STENCIL_INDEX1:
-		case GL_STENCIL_INDEX4:
-		case GL_STENCIL_INDEX8:
-		case GL_STENCIL_INDEX16:
-			fbo->stencilFormat = format;
-			pRenderBuffer = &fbo->stencilBuffer;
-			attachment = GL_STENCIL_ATTACHMENT;
-			break;
-
-		case GL_DEPTH_STENCIL:
-		case GL_DEPTH24_STENCIL8:
-			fbo->packedDepthStencilFormat = format;
-			pRenderBuffer = &fbo->packedDepthStencilBuffer;
-			attachment = 0; // special for stencil and depth
-			break;
-
-		default:
-			ri.Printf(PRINT_WARNING, "FBO_CreateBuffer: invalid format %d\n", format);
-			return;
-	}
-
-	absent = *pRenderBuffer == 0;
-	if (absent) {
-		qglGenRenderbuffers(1, pRenderBuffer);
-
-		// workaround AMD Windows driver requiring bind to create renderbuffer
-		GL_BindRenderbuffer(*pRenderBuffer);
-	}
-
-	if (multisample && glRefConfig.framebufferMultisample)
-		qglNamedRenderbufferStorageMultisampleEXT(*pRenderBuffer, multisample, format, fbo->width, fbo->height);
-	else
-		qglNamedRenderbufferStorageEXT(*pRenderBuffer, format, fbo->width, fbo->height);
-
-	if(absent)
-	{
-		if (attachment == 0)
-		{
-			qglNamedFramebufferRenderbufferEXT(fbo->frameBuffer, GL_DEPTH_ATTACHMENT,   GL_RENDERBUFFER, *pRenderBuffer);
-			qglNamedFramebufferRenderbufferEXT(fbo->frameBuffer, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, *pRenderBuffer);
-		}
-		else
-		{
-			qglNamedFramebufferRenderbufferEXT(fbo->frameBuffer, attachment, GL_RENDERBUFFER, *pRenderBuffer);
-		}
-	}
+	RHI_FramebufferCreateBuffer(fbo, format, index, multisample);
 }
 
 
@@ -204,16 +92,7 @@ FBO_AttachImage
 */
 void FBO_AttachImage(FBO_t *fbo, image_t *image, GLenum attachment, GLuint cubemapside)
 {
-	GLenum target = GL_TEXTURE_2D;
-	int index;
-
-	if (image->flags & IMGFLAG_CUBEMAP)
-		target = GL_TEXTURE_CUBE_MAP_POSITIVE_X_ARB + cubemapside;
-
-	qglNamedFramebufferTexture2DEXT(fbo->frameBuffer, attachment, target, image->texnum, 0);
-	index = attachment - GL_COLOR_ATTACHMENT0;
-	if (index >= 0 && index <= 15)
-		fbo->colorImage[index] = image;
+	RHI_FramebufferAttachImage(fbo, image, attachment, cubemapside);
 }
 
 
@@ -239,7 +118,7 @@ void FBO_Bind(FBO_t * fbo)
 		GLimp_LogComment(va("--- FBO_Bind( %s ) ---\n", fbo ? fbo->name : "NULL"));
 	}
 
-	GL_BindFramebuffer(GL_FRAMEBUFFER, fbo ? fbo->frameBuffer : 0);
+	RHI_BindFramebuffer(fbo);
 	glState.currentFBO = fbo;
 }
 
@@ -269,7 +148,7 @@ void FBO_Init(void)
 		hdrFormat = GL_RGBA16F_ARB;
 
 	if (glRefConfig.framebufferMultisample)
-		qglGetIntegerv(GL_MAX_SAMPLES, &multisample);
+		multisample = RHI_GetMaxSamples();
 
 	if (r_ext_framebuffer_multisample->integer < multisample)
 		multisample = r_ext_framebuffer_multisample->integer;
@@ -306,8 +185,8 @@ void FBO_Init(void)
 	// this fixes the corrupt screen bug with r_hdr 1 on older hardware
 	if (tr.renderFbo)
 	{
-		GL_BindFramebuffer(GL_FRAMEBUFFER, tr.renderFbo->frameBuffer);
-		qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
+		RHI_BindFramebuffer(tr.renderFbo);
+		RHI_Clear( RHI_CLEAR_COLOR | RHI_CLEAR_DEPTH );
 	}
 
 	if (tr.screenScratchImage)
@@ -416,7 +295,7 @@ void FBO_Init(void)
 
 	GL_CheckErrors();
 
-	GL_BindFramebuffer(GL_FRAMEBUFFER, 0);
+	RHI_BindFramebuffer(NULL);
 	glState.currentFBO = NULL;
 }
 
@@ -427,7 +306,7 @@ FBO_Shutdown
 */
 void FBO_Shutdown(void)
 {
-	int             i, j;
+	int             i;
 	FBO_t          *fbo;
 
 	ri.Printf(PRINT_ALL, "------- FBO_Shutdown -------\n");
@@ -441,20 +320,7 @@ void FBO_Shutdown(void)
 	{
 		fbo = tr.fbos[i];
 
-		for(j = 0; j < glRefConfig.maxColorAttachments; j++)
-		{
-			if(fbo->colorBuffers[j])
-				qglDeleteRenderbuffers(1, &fbo->colorBuffers[j]);
-		}
-
-		if(fbo->depthBuffer)
-			qglDeleteRenderbuffers(1, &fbo->depthBuffer);
-
-		if(fbo->stencilBuffer)
-			qglDeleteRenderbuffers(1, &fbo->stencilBuffer);
-
-		if(fbo->frameBuffer)
-			qglDeleteFramebuffers(1, &fbo->frameBuffer);
+		RHI_DeleteFramebuffer(fbo);
 	}
 }
 
@@ -560,8 +426,8 @@ void FBO_BlitFromTexture(struct image_s *src, vec4_t inSrcTexCorners, vec2_t inS
 
 	FBO_Bind(dst);
 
-	qglViewport( 0, 0, width, height );
-	qglScissor( 0, 0, width, height );
+	RHI_SetViewport( 0, 0, width, height );
+	RHI_SetScissor( 0, 0, width, height );
 
 	Mat4Ortho(0, width, height, 0, 0, 1, projection);
 
@@ -620,16 +486,12 @@ void FBO_Blit(const FBO_t *src, ivec4_t inSrcBox, vec2_t srcTexScale, FBO_t *dst
 void FBO_FastBlit(const FBO_t *src, ivec4_t srcBox, FBO_t *dst, ivec4_t dstBox, int buffers, int filter)
 {
 	ivec4_t srcBoxFinal, dstBoxFinal;
-	GLuint srcFb, dstFb;
 
 	if (!glRefConfig.framebufferBlit)
 	{
 		FBO_Blit(src, srcBox, NULL, dst, dstBox, NULL, NULL, 0);
 		return;
 	}
-
-	srcFb = src ? src->frameBuffer : 0;
-	dstFb = dst ? dst->frameBuffer : 0;
 
 	if (!srcBox)
 	{
@@ -648,7 +510,7 @@ void FBO_FastBlit(const FBO_t *src, ivec4_t srcBox, FBO_t *dst, ivec4_t dstBox, 
 		int width  = dst ? dst->width  : glConfig.vidWidth;
 		int height = dst ? dst->height : glConfig.vidHeight;
 
-		qglScissor(0, 0, width, height);
+		RHI_SetScissor(0, 0, width, height);
 
 		VectorSet4(dstBoxFinal, 0, 0, width, height);
 	}
@@ -670,17 +532,11 @@ void FBO_FastBlit(const FBO_t *src, ivec4_t srcBox, FBO_t *dst, ivec4_t dstBox, 
 			scissorBox[3] = abs(scissorBox[3]);
 		}
 
-		qglScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
+		RHI_SetScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
 
 		VectorSet4(dstBoxFinal, dstBox[0], dstBox[1], dstBox[0] + dstBox[2], dstBox[1] + dstBox[3]);
 	}
 
-	GL_BindFramebuffer(GL_READ_FRAMEBUFFER, srcFb);
-	GL_BindFramebuffer(GL_DRAW_FRAMEBUFFER, dstFb);
-	qglBlitFramebuffer(srcBoxFinal[0], srcBoxFinal[1], srcBoxFinal[2], srcBoxFinal[3],
-	                      dstBoxFinal[0], dstBoxFinal[1], dstBoxFinal[2], dstBoxFinal[3],
-						  buffers, filter);
-
-	GL_BindFramebuffer(GL_FRAMEBUFFER, 0);
+	RHI_BlitFramebuffer(src, srcBoxFinal, dst, dstBoxFinal, buffers, filter);
 	glState.currentFBO = NULL;
 }

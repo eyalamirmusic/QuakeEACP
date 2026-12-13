@@ -11,12 +11,12 @@ set(RENDERER_GL2_SOURCES
     ${SOURCE_DIR}/renderergl2/tr_bsp.c
     ${SOURCE_DIR}/renderergl2/tr_cmds.c
     ${SOURCE_DIR}/renderergl2/tr_curve.c
-    ${SOURCE_DIR}/renderergl2/tr_dsa.c
     ${SOURCE_DIR}/renderergl2/tr_extramath.c
     ${SOURCE_DIR}/renderergl2/tr_extensions.c
     ${SOURCE_DIR}/renderergl2/tr_fbo.c
     ${SOURCE_DIR}/renderergl2/tr_flares.c
     ${SOURCE_DIR}/renderergl2/tr_glsl.c
+    ${SOURCE_DIR}/renderergl2/tr_glsl_gl.c
     ${SOURCE_DIR}/renderergl2/tr_image.c
     ${SOURCE_DIR}/renderergl2/tr_image_dds.c
     ${SOURCE_DIR}/renderergl2/tr_init.c
@@ -27,6 +27,8 @@ set(RENDERER_GL2_SOURCES
     ${SOURCE_DIR}/renderergl2/tr_model.c
     ${SOURCE_DIR}/renderergl2/tr_model_iqm.c
     ${SOURCE_DIR}/renderergl2/tr_postprocess.c
+    ${SOURCE_DIR}/renderergl2/tr_rhi_gl.c
+    ${SOURCE_DIR}/renderergl2/tr_rhi_gl_dsa.c
     ${SOURCE_DIR}/renderergl2/tr_scene.c
     ${SOURCE_DIR}/renderergl2/tr_shade.c
     ${SOURCE_DIR}/renderergl2/tr_shade_calc.c
