@@ -15,7 +15,9 @@ and its menu and console also render on Metal (macOS) and Vulkan (Linux).
 Early Phase 7: `ioquake3-eacp` and `ioq3ded` also build and run on Linux (aarch64,
 Vulkan/Wayland) and macOS (Metal `.app`, native or universal), and the macOS/Linux
 hosts have the G10 fallback timer (see Phase 7's as-built note). Both were merged on
-branch `phase5-int`. Next is Phase 5b, the world.
+branch `phase5-int`. Phase 5b (the world, LDR, with fogpass and dlights) is done
+on branch `phase5b`, which has `phase5-int` merged in. Next is Phase 5c, models
+(GPU vertex animation, bones, flares).
 
 **Decided going in (from the brief):**
 
@@ -725,7 +727,8 @@ captures):
   (no deforms), images and samplers, cinematics (`UploadCinematic`), the console,
   menus and fonts. **Acceptance:** the main menu and console render. Perceptual match
   to GL on menu frames.
-- **5b: world, LDR, no FBOs.** `generic` and `lightall` with lightmap/vertex/vector
+- **5b: world, LDR, no FBOs (done on branch `phase5b`; see "As built" below).**
+  `generic` and `lightall` with lightmap/vertex/vector
   light, BSP VAOs and the VAO cache through `StreamingBuffers`, all `GLS_*` blend and
   depth combinations, cull, polygon offset (decals), the depth-range weapon hack, sky
   and portals/mirrors (`R_MirrorViewBySurface` views). Q3 shader stages:
@@ -867,6 +870,76 @@ gate script in the tree yet). Compared with `gate.ps1 compare --perceptual` on
   needed in the RHI for either backend.
 - Found and worked around on Linux: G24 (a crash on quit through the display
   link's tick, exit code 2).
+
+**As built (notes from 5b, branch `phase5b`, with `phase5-int` merged in):**
+
+- **Programs.** `EacpShaders.h` now has `GenericProgram`, `LightAllProgram`,
+  `FogPassProgram`, `DlightProgram` and `TextureColorProgram`; the stage arithmetic
+  they share is in `EacpShaderStages.h` as free functions (`deformPosition` in the
+  generic and the fog/dlight dialects, `genTexCoords`, `modTexCoords`, `calcColor`,
+  `calcFog`, `lightAttenuation`, `calcSpecular`, `roughnessFrom`). Fogpass and dlight
+  (strictly 5c) came along because q3dm7 has fog and they are a few lines on top of
+  the shared helpers.
+- **Variants are C++ flags, values are uniforms.** What the GLSL `#define`s switch
+  becomes a variant bit the program's `define()` branches on: generic deform,
+  rgbaGen and fog; lightall light type, model matrix, fast light, normal map,
+  specular map, deluxe map, deluxe specular, PBR and the gloss type (from the same
+  cvars `GLSL_InitGPUShaders` reads). tcGen/tcMod stay uniform-driven (5a), and so
+  does every run-time value, `r_deluxeSpecular`'s too (G15). Program variants are
+  made on first use, keyed by (program, variant bits, sampling); the pipeline key
+  is GLS bits 0-18, program 20-22, sampling 23-24, cull 25-26, polygon offset 27,
+  colour mask 28-31, variant bits 32-43. The q3dm7 demo builds 13 program variants
+  and 25 pipelines.
+- **Lit lightall.** Recognised by address like the rest; its uniforms come from the
+  cache, plus `r_deluxeSpecular` as `lightInfo.y`. Five textures (diffuse, lightmap,
+  normal, deluxe, specular) as `Uniform<Texture2D>`s: the lightmap and deluxe map
+  sample linear-clamp, the others with the diffuse texture's sampling. The
+  shadow-map (sun) and parallax bits are drawn without the feature (5e/5f); there
+  is no sun and no `r_parallaxMapping` in the default profile.
+- **Geometry.** `r_vaoCache` is 0 by default, so the world goes through `tess` every
+  frame; there are no world VAOs. Three paths: a `VAO_USAGE_STATIC` vao (single-
+  frame MD3, IQM) is converted to `qeacpVertex_t` once and kept as two GPU
+  `Buffer`s (`QEacpR_GeometryDefine`), redone when a buffer's generation (bumped by
+  every write) or the vao's layout changes; dynamic geometry is gathered and
+  streamed as in 5a; and the stages of one tess flush after the first reuse the
+  stream the first wrote (same vao, buffer generations, enabled attributes, index
+  range, lerp, frame offsets and frame serial). Over the demo: 16976 static, 36543
+  streamed and 6792 reused draws. `r_eacpStaticVaos 0` streams everything.
+- **MD3 frames.** `RB_SurfaceVaoMdvMesh` points position, normal and tangent (and
+  the second set) at the frames by `RHI_SetVertexAttrib`'s `extraOffset` even with
+  vertex array objects. 5a ignored it (every animated model was drawn in frame 0);
+  the backend now keeps the offsets per vertex buffer, as a GL vao remembers them,
+  and the gather reads through them. A model with frame offsets is never static.
+- **Mipmapped textures.** 5a created every texture with the pixel-pointer
+  constructor and null pixels, which eacp refuses when `mipLevels` is set (G30):
+  every mipmapped texture was invalid and drawn white. Menus have no mipmapped
+  images, so 5a never showed it. They are now made from an empty subresource list,
+  every level left to the engine's uploads.
+- **EDSL notes.** `float2/3/4(...)` need at least one handle among the arguments;
+  an all-literal vector goes through `constant()`. Ternaries between handle types
+  are written as an assignment in an `if`.
+
+**Acceptance (5b, `win-desktop`, NVIDIA RTX 5070 Ti, D3D12, after merging
+`phase5-int`):**
+
+- GL (`ioquake3.exe`) against eacp (`ioquake3-eacp.exe`), both with `r_hdr 0
+  r_postProcess 0`, every frame of the demo (`r_gateCaptureEvery 1`,
+  `--perceptual`): 800 pairs, average mean diff 0.20, average 18.2% of pixels
+  differing, worst max 201 (10 frames with a max over 128, 419 between 65 and 128,
+  371 at 64 or under). Worst mean 0.86 (frames 243 and 266-272, over the lava:
+  60% of pixels differ by a little). The differences are CPU against GPU mips and
+  filtering on the floors and lava, animated (wall-clock) flame and item
+  sprites, single-pixel edges, and the small HUD model icons. Side by side the
+  frames match.
+- eacp hash gate: two eacp captures 800/800 identical.
+- SDL exe gate: `default`, `showcase` and `vanilla` 800/800 identical to
+  `p5a-def`, `p5a-showcase` and `p5a-vanilla`.
+- Menu and console against `p5a-menu-eacp`: mean 0.06 and 1.09 (wall-clock
+  animation and the console's version text).
+- Time: `timedemo` is still capped at the display rate (G16), now 61.7 fps on
+  `win-desktop` (GL with the same cvars: 882 fps). `com_speeds` backend
+  time averages 1.75 ms per frame with static vaos and 1.82 ms without
+  (millisecond-granular counters, so only indicative).
 
 ### Phase 6: removal
 
@@ -1106,6 +1179,7 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G22 | **No device limits query** for the largest texture size (found in 5a) | **open** | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** (`phase5-int`) | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs (eacp issue 20) |
+| G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" (eacp issue 21) |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
@@ -1150,6 +1224,8 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
     `stampedTick`) from inside `update()` destroys the running
     `DisplayLink::timedTick` closure, and the tick then calls `render()` through
     it, a use-after-free (G24)
+21. A texture created with `mipLevels` and null pixels is invalid without a word:
+    a debug message, or null pixels meaning "levels uploaded later" (G30)
 
 ---
 
