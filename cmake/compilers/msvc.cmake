@@ -38,11 +38,15 @@ add_compile_options("$<$<COMPILE_LANGUAGE:C>:/wd4324>")
 # C4200: nonstandard extension used: zero-sized array in struct/union
 add_compile_options("$<$<COMPILE_LANGUAGE:C>:/wd4200>")
 
+# The definitions below are for ioq3's C only, like the options above: the C++
+# in code/eacp/ (and eacp/MakeASound, which are added before this file runs
+# anyway) must not see them.
+
 # MSVC doesn't understand __inline__, which libjpeg uses
-add_compile_definitions(__inline__=inline)
+add_compile_definitions("$<$<COMPILE_LANGUAGE:C>:__inline__=inline>")
 
 # It's unlikely that we'll move to the _s variants, so stop the warning
-add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+add_compile_definitions("$<$<COMPILE_LANGUAGE:C>:_CRT_SECURE_NO_WARNINGS>")
 
 # The sockets platform abstraction layer necessarily uses deprecated APIs
-add_compile_definitions(_WINSOCK_DEPRECATED_NO_WARNINGS)
+add_compile_definitions("$<$<COMPILE_LANGUAGE:C>:_WINSOCK_DEPRECATED_NO_WARNINGS>")

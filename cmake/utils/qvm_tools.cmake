@@ -22,7 +22,9 @@ ExternalProject_Add(qvm_tools
     BINARY_DIR ${TOOLS_DIR}
     CMAKE_ARGS
         -DSOURCE_DIR=${SOURCE_DIR}
-        -DCMAKE_MODULE_PATH=${CMAKE_MODULE_PATH}
+        # Only ioq3's own modules: CMAKE_MODULE_PATH can be a list (CPM prepends
+        # its CPM_modules directory), which would not survive CMAKE_ARGS.
+        -DCMAKE_MODULE_PATH=${CMAKE_SOURCE_DIR}/cmake
         -DCMAKE_MINIMUM_REQUIRED_VERSION=${CMAKE_MINIMUM_REQUIRED_VERSION}
         ${BUILD_TYPE_ARG}
     BUILD_ALWAYS TRUE

@@ -14,8 +14,8 @@ list(APPEND COMMON_LIBRARIES "-framework Cocoa")
 list(APPEND CLIENT_LIBRARIES "-framework IOKit")
 list(APPEND RENDERER_LIBRARIES "-framework OpenGL")
 
-set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0)
-set(CMAKE_OSX_ARCHITECTURES arm64;x86_64)
+# CMAKE_OSX_DEPLOYMENT_TARGET and CMAKE_OSX_ARCHITECTURES are cache defaults set
+# in the top-level CMakeLists.txt before project(), so eacp is built the same way.
 
 if(BUILD_MACOS_APP)
     set(CLIENT_EXECUTABLE_OPTIONS MACOSX_BUNDLE)
@@ -23,6 +23,10 @@ if(BUILD_MACOS_APP)
 endif()
 
 function(finish_macos_app)
+    if(NOT CLIENT_BINARY OR NOT TARGET ${CLIENT_BINARY})
+        return() # QEACP_PLATFORM=EACP: no SDL client to bundle
+    endif()
+
     get_filename_component(MACOS_ICON_FILE ${MACOS_ICON_PATH} NAME)
 
     set(MACOS_APP_BUNDLE_NAME ${CLIENT_NAME})

@@ -83,6 +83,8 @@ if(USE_RENDERER_DLOPEN)
     target_compile_options(     ${RENDERER_GL2_BINARY} PRIVATE ${RENDERER_COMPILE_OPTIONS})
     target_link_options(        ${RENDERER_GL2_BINARY} PRIVATE ${RENDERER_LINK_OPTIONS})
 
+    set_target_properties(      ${RENDERER_GL2_BINARY} PROPERTIES PREFIX "")
+
     set_output_dirs(${RENDERER_GL2_BINARY})
 endif()
 

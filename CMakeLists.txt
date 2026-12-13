@@ -1,15 +1,25 @@
-cmake_minimum_required(VERSION 3.25)
-
-if(POLICY CMP0177)
-    # Policy CMP0177: install() DESTINATION paths are normalized
-    # Introduced in CMake 3.31
-    cmake_policy(SET CMP0177 NEW)
-endif()
+# 3.31: eacp and MakeASound both require it (and it makes CMP0177, normalized
+# install() DESTINATION paths, NEW by default).
+cmake_minimum_required(VERSION 3.31)
 
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake)
 include(identity)
 
-project(${PROJECT_NAME} VERSION ${PROJECT_VERSION} LANGUAGES C)
+# macOS: cache defaults, set before project() so that every target - ioq3's and
+# eacp's alike - is built for the same slices and OS. A local build is native
+# only; CI (which sets $CI) keeps the universal binary it has always shipped.
+# Override with -DCMAKE_OSX_ARCHITECTURES=... as usual.
+if(DEFINED ENV{CI})
+    set(_QEACP_DEFAULT_OSX_ARCHITECTURES "arm64;x86_64")
+else()
+    set(_QEACP_DEFAULT_OSX_ARCHITECTURES "")
+endif()
+set(CMAKE_OSX_ARCHITECTURES "${_QEACP_DEFAULT_OSX_ARCHITECTURES}" CACHE STRING
+    "macOS architectures to build (empty: the host's)")
+set(CMAKE_OSX_DEPLOYMENT_TARGET 11.0 CACHE STRING "Minimum macOS version")
+unset(_QEACP_DEFAULT_OSX_ARCHITECTURES)
+
+project(${PROJECT_NAME} VERSION ${PROJECT_VERSION} LANGUAGES C CXX)
 
 option(BUILD_SERVER "Build dedicated server" ON)
 option(BUILD_CLIENT "Build client" ON)
@@ -37,22 +47,72 @@ option(USE_INTERNAL_OGG "Use internal copy of ogg" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_VORBIS "Use internal copy of vorbis" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_OPUS "Use internal copy of opus" ${USE_INTERNAL_LIBS})
 
+# Which client executables to build: SDL is today's ioquake3 (SDL2 + OpenGL +
+# OpenAL), EACP the port's ioquake3-eacp (eacp + MakeASound), BOTH builds the
+# two side by side while the port is under way.
+set(QEACP_PLATFORM BOTH CACHE STRING "Client platform layer: SDL, EACP or BOTH")
+set_property(CACHE QEACP_PLATFORM PROPERTY STRINGS SDL EACP BOTH)
+if(NOT QEACP_PLATFORM MATCHES "^(SDL|EACP|BOTH)$")
+    message(FATAL_ERROR "QEACP_PLATFORM must be SDL, EACP or BOTH (got '${QEACP_PLATFORM}')")
+endif()
+
+if(EMSCRIPTEN AND NOT QEACP_PLATFORM STREQUAL "SDL")
+    # The web build of the eacp client is a later phase.
+    message(STATUS "QEACP_PLATFORM: Emscripten builds the SDL client only for now")
+    set(QEACP_PLATFORM SDL CACHE STRING "Client platform layer: SDL, EACP or BOTH" FORCE)
+elseif(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT QEACP_PLATFORM STREQUAL "SDL")
+    # eacp requires a 64-bit toolchain.
+    message(STATUS "QEACP_PLATFORM: 32-bit target, building the SDL client only")
+    set(QEACP_PLATFORM SDL CACHE STRING "Client platform layer: SDL, EACP or BOTH" FORCE)
+endif()
+
+set(BUILD_SDL_CLIENT OFF)
+set(BUILD_EACP_CLIENT OFF)
+if(BUILD_CLIENT AND QEACP_PLATFORM MATCHES "^(SDL|BOTH)$")
+    set(BUILD_SDL_CLIENT ON)
+endif()
+if(BUILD_CLIENT AND QEACP_PLATFORM MATCHES "^(EACP|BOTH)$")
+    set(BUILD_EACP_CLIENT ON)
+endif()
+
 # Release build by default, set externally if you want something else
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# Try to enable LTO by default
+# One MSVC runtime for everything in the process, pinned before any dependency
+# is added: /MD (/MDd in Debug), which is what ioq3 always got implicitly.
+# eacp and MakeASound must not pick a different one - mixing /MT and /MD fails
+# at link time.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# eacp and MakeASound, through CPM. Added here - before ioq3's own global
+# settings (LTO, compiler flags and definitions, platform tweaks) - so that
+# none of those reach them: a subdirectory inherits only what its parent has
+# set by the time it is added. See BUILD.md for local checkouts.
+if(BUILD_EACP_CLIENT)
+    include(Eacp)
+    include(MakeASound)
+
+    # CPM.cmake's own cmake_minimum_required(3.14) runs in this scope and
+    # leaves CMAKE_MINIMUM_REQUIRED_VERSION at 3.14 (the QVM tools build reads
+    # it); policies are unaffected, include() scopes those. Put it back.
+    cmake_minimum_required(VERSION 3.31)
+endif()
+
+# Try to enable LTO by default (for ioq3's own targets: eacp and MakeASound
+# were added above and decide their own)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT IPO_SUPPORTED)
 if(IPO_SUPPORTED)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DEBUG FALSE)
 endif()
-
-set(CMAKE_C_STANDARD 99)
-set(CMAKE_C_STANDARD_REQUIRED ON)
-set(CMAKE_SHARED_LIBRARY_PREFIX "")
 
 if(NOT PRODUCT_VERSION)
     set(PRODUCT_VERSION "${CMAKE_PROJECT_VERSION}")
@@ -100,6 +160,7 @@ include(server)
 include(renderer_gl1)
 include(renderer_gl2)
 include(client)
+include(eacp_client)
 include(basegame)
 include(missionpack)
 
