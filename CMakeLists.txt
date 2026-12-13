@@ -30,7 +30,9 @@ option(BUILD_GAME_QVMS "Build game module qvms" ON)
 option(BUILD_STANDALONE "Build binaries for standalone games" OFF)
 
 option(USE_RENDERER_DLOPEN "Dynamically load the renderer(s)" ON)
-option(USE_OPENAL "OpenAL audio" ON)
+# Off by default: the software mixer on SDL or MakeASound is the port's sound
+# path; snd_openal.c/qal.c are removed in a later phase.
+option(USE_OPENAL "OpenAL audio" OFF)
 option(USE_OPENAL_DLOPEN "Dynamically load OpenAL" ON)
 option(USE_HTTP "HTTP download support" ON)
 option(USE_CODEC_VORBIS "Ogg Vorbis support" ON)
@@ -75,6 +77,9 @@ if(BUILD_CLIENT AND QEACP_PLATFORM MATCHES "^(EACP|BOTH)$")
     set(BUILD_EACP_CLIENT ON)
 endif()
 
+# The SDL client's sound device layer (QEACP_SOUND): sets QEACP_SDL_SOUND_MAKEASOUND.
+include(sound_makeasound)
+
 # Release build by default, set externally if you want something else
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
@@ -94,8 +99,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # eacp and MakeASound, through CPM. Added here - before ioq3's own global
 # settings (LTO, compiler flags and definitions, platform tweaks) - so that
 # none of those reach them: a subdirectory inherits only what its parent has
-# set by the time it is added. See BUILD.md for local checkouts.
-if(BUILD_EACP_CLIENT)
+# set by the time it is added. See BUILD.md for local checkouts. The SDL client
+# needs them too when its sound goes through MakeASound (QEACP_SOUND).
+if(BUILD_EACP_CLIENT OR QEACP_SDL_SOUND_MAKEASOUND)
     include(Eacp)
     include(MakeASound)
 

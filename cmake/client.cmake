@@ -35,9 +35,42 @@ set(CLIENT_SOURCES
     ${SOURCE_DIR}/client/qal.c
     ${SOURCE_DIR}/client/snd_openal.c
     ${SOURCE_DIR}/sdl/sdl_input.c
-    ${SOURCE_DIR}/sdl/sdl_snd.c
     ${CLIENT_PLATFORM_SOURCES}
 )
+
+# The mixer's device layer (QEACP_SOUND, see cmake/sound_makeasound.cmake).
+#
+# MakeASound's is a static library of its own rather than a source of the
+# client, so MakeASound's (and eacp-core's) usage requirements - compile
+# options such as /Zc:preprocessor, which MASM cannot parse - reach only that
+# C++ file and not the client's C and assembly; the client gets MakeASound at
+# link time only.
+if(QEACP_SDL_SOUND_MAKEASOUND)
+    set(CLIENT_SOUND_LIBRARY ${CLIENT_NAME}_snd_makeasound)
+
+    add_library(${CLIENT_SOUND_LIBRARY} STATIC
+        ${SOURCE_DIR}/eacp/snd_makeasound.cpp
+        ${SOURCE_DIR}/eacp/snd_makeasound.h)
+    target_link_libraries(${CLIENT_SOUND_LIBRARY} PRIVATE MakeASound)
+
+    if(USE_VOIP)
+        target_compile_definitions(${CLIENT_SOUND_LIBRARY} PRIVATE USE_VOIP)
+    endif()
+    if(USE_MUMBLE)
+        target_compile_definitions(${CLIENT_SOUND_LIBRARY} PRIVATE USE_MUMBLE)
+    endif()
+
+    # ioq3's warning flags are for its C (compilers/msvc.cmake); hold the one
+    # C++ file to the same bar.
+    if(MSVC)
+        target_compile_options(${CLIENT_SOUND_LIBRARY} PRIVATE /W4)
+        target_compile_definitions(${CLIENT_SOUND_LIBRARY} PRIVATE NOMINMAX)
+    else()
+        target_compile_options(${CLIENT_SOUND_LIBRARY} PRIVATE -Wextra)
+    endif()
+else()
+    list(APPEND CLIENT_SOURCES ${SOURCE_DIR}/sdl/sdl_snd.c)
+endif()
 
 add_git_dependency(${SOURCE_DIR}/client/cl_console.c)
 
@@ -85,6 +118,10 @@ target_link_libraries(          ${CLIENT_BINARY} PRIVATE ${COMMON_LIBRARIES} ${C
 target_link_options(            ${CLIENT_BINARY} PRIVATE ${CLIENT_LINK_OPTIONS})
 
 set_output_dirs(${CLIENT_BINARY})
+
+if(QEACP_SDL_SOUND_MAKEASOUND)
+    target_link_libraries(${CLIENT_BINARY} PRIVATE ${CLIENT_SOUND_LIBRARY})
+endif()
 
 if(NOT USE_RENDERER_DLOPEN)
     target_sources(${CLIENT_BINARY} PRIVATE

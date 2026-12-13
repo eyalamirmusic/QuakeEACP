@@ -13,13 +13,27 @@ the eacp client.
 
 `-DQEACP_PLATFORM=SDL|EACP|BOTH` (default `BOTH`):
 
-- `SDL` builds the stock `ioquake3` (SDL2 + OpenGL + OpenAL) and does not fetch
-  eacp or MakeASound.
+- `SDL` builds the stock `ioquake3` (SDL2 + OpenGL) and not `ioquake3-eacp`.
 - `EACP` builds `ioquake3-eacp` and not `ioquake3`.
 - `BOTH` builds the two side by side.
 
 `ioq3ded`, the renderers and the game modules are built in every mode.
 Emscripten and 32-bit targets fall back to `SDL`.
+
+## Sound
+
+`-DQEACP_SOUND=MakeASound|SDL` (default `MakeASound`) picks the device layer
+under `ioquake3`'s software mixer: `code/eacp/snd_makeasound.cpp` on
+MakeASound, or the stock `code/sdl/sdl_snd.c`. With `MakeASound`, eacp and
+MakeASound are fetched even for `QEACP_PLATFORM=SDL`; with `SDL` and
+`QEACP_PLATFORM=SDL` neither is. `ioquake3-eacp` always uses MakeASound, and
+`ioq3ded` never links it. Emscripten and 32-bit targets use `SDL`.
+
+`USE_OPENAL` is `OFF` by default (`-DUSE_OPENAL=ON` brings OpenAL back).
+
+The MakeASound backend's cvars: `s_masDevSamps` (block size asked of the
+device, 0 = 512), `s_masMixSamps` (mixer ring size in mono samples, 0 = sized
+as `sdl_snd.c` does) and `s_masCapture` (VoIP capture, default 1).
 
 ## Local eacp / MakeASound checkouts
 
