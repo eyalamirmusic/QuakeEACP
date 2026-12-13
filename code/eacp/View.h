@@ -33,6 +33,11 @@ struct View final : GPU::GPUView
     void update(Threads::FrameTime) override;
     void render(GPU::Frame& frame) override;
 
+    // One engine frame with no GPU::Frame open, for FallbackTimer.h while the
+    // display link has stopped rendering (G10): input, Com_Frame (whose
+    // draws the backend drops) and the quit check. Never starts the engine.
+    void stepWithoutFrame();
+
     void keyDown(const Graphics::KeyEvent& event) override;
     void keyUp(const Graphics::KeyEvent& event) override;
 

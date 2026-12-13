@@ -55,8 +55,6 @@ void View::startEngine()
 
 void View::update(Threads::FrameTime)
 {
-    FallbackTimer::updateCalled();
-
     if (quitting)
         return;
 
@@ -68,8 +66,29 @@ void View::update(Threads::FrameTime)
     quitIfEngineHas();
 }
 
+void View::stepWithoutFrame()
+{
+    if (quitting || !engineStarted)
+        return;
+
+    // what update() does ahead of a displayed frame
+    update({});
+
+    if (quitting)
+        return;
+
+    // No Renderer::beginFrame: with no frame open the backend records
+    // nothing, so this frame's draws are dropped and nothing is presented.
+    QEACP_Frame();
+
+    // Outside any render, so the app can be followed out right away.
+    quitIfEngineHas();
+}
+
 void View::render(GPU::Frame& frame)
 {
+    FallbackTimer::renderCalled();
+
 #if QEACP_RENDERER_GL2
     // renderergl2 draws into this frame for as long as the engine's frame runs
     Renderer::beginFrame(frame, sampleCount());
