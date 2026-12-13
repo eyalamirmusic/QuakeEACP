@@ -9,6 +9,10 @@
 #include <eacp/Core/App/AppEnvironment.h>
 #include <eacp/Graphics/Window/Window.h>
 
+#if QEACP_RENDERER_GL2
+#include "RendererEacp.h"
+#endif
+
 namespace QEACP
 {
 View::View()
@@ -16,6 +20,10 @@ View::View()
     // A game redraws every refresh, whether or not anything the platform can
     // see has changed.
     setContinuous(true);
+
+    // The engine renders into a target of its own (RendererEacp.h); the
+    // drawable only receives it, so multisampling it would buy nothing.
+    setSampleCount(1);
 
     // Neither is a widget's default, and both are a game's: the mouse, and
     // key focus on a click.
@@ -54,26 +62,46 @@ void View::update(Threads::FrameTime)
 
     Host::pollGameInput();
 
-    if (!engineStarted)
-        startEngine();
-    else
-        QEACP_Frame();
+    quitIfEngineHas();
+}
 
+void View::render(GPU::Frame& frame)
+{
+#if QEACP_RENDERER_GL2
+    // renderergl2 draws into this frame for as long as the engine's frame runs
+    Renderer::beginFrame(frame, sampleCount());
+#endif
+
+    if (!quitting)
+    {
+        if (!engineStarted)
+            startEngine();
+        else
+            QEACP_Frame();
+    }
+
+#if QEACP_RENDERER_GL2
+    // the engine's last finished frame onto the drawable
+    Renderer::endFrame();
+#else
+    // The null renderer draws nothing; the window shows black.
+    auto pass = frame.beginPass({Graphics::Color {0.f, 0.f, 0.f}});
+    (void) pass;
+#endif
+
+    quitIfEngineHas();
+}
+
+void View::quitIfEngineHas()
+{
     // The engine quit itself - the console's quit, a fatal error, nextdemo
     // quit - and has already shut down: the app follows, with its exit code.
-    if (QEACP_QuitRequested())
+    if (!quitting && engineStarted && QEACP_QuitRequested())
     {
         quitting = true;
         setContinuous(false);
         Apps::quit(QEACP_ExitCode());
     }
-}
-
-void View::render(GPU::Frame& frame)
-{
-    // The null renderer draws nothing; the window shows black.
-    auto pass = frame.beginPass({Graphics::Color {0.f, 0.f, 0.f}});
-    (void) pass;
 }
 
 void View::keyDown(const Graphics::KeyEvent& event)

@@ -148,6 +148,19 @@ extern "C" void QEACP_Host_SetFullscreen(int fullscreen)
             window->setFullScreen(fullscreen != 0);
 }
 
+extern "C" void QEACP_Host_SetWindowSize(int width, int height)
+{
+    auto* view = Host::view();
+    auto* window = Host::window();
+
+    if (view == nullptr || window == nullptr || width <= 0 || height <= 0)
+        return;
+
+    // The engine counts pixels, the window points
+    const auto scale = view->backingScale() > 0.f ? view->backingScale() : 1.f;
+    window->setSize({(float) width / scale, (float) height / scale});
+}
+
 extern "C" void QEACP_Host_SetMouseLocked(int locked)
 {
     if (auto* window = Host::window())

@@ -10,8 +10,9 @@
 #   - the loop: eacp's (Main.cpp, View.cpp); sys_main.c's main() becomes
 #     QEACP_Init/QEACP_Frame (eacp_bridge.h)
 #   - input: in_eacp.c + Input.cpp, in place of sdl/sdl_input.c
-#   - the renderer: tr_null.c, linked statically, until the eacp backend of
-#     renderergl2 lands. Whatever renderer this exe gets, it is linked into it -
+#   - the renderer (QEACP_RENDERER): renderergl2 on its eacp RHI (GL2, the
+#     default; Phase 5a, cmake/renderer_gl2_eacp.cmake), or the null renderer
+#     tr_null.c (NULL). Whatever renderer this exe gets, it is linked into it -
 #     never loaded as a DLL - because eacp is static C++ libraries with
 #     process-wide singletons (GPU::Device::shared()) that a renderer DLL would
 #     carry a second copy of. USE_RENDERER_DLOPEN is the SDL client's only.
@@ -75,11 +76,21 @@ endif()
 set(EACP_SYSTEM_SOURCES ${SYSTEM_SOURCES})
 list(FILTER EACP_SYSTEM_SOURCES EXCLUDE REGEX "\\.rc$")
 
+set(QEACP_RENDERER GL2 CACHE STRING "ioquake3-eacp's renderer: GL2 (renderergl2 on eacp) or NULL (draws nothing)")
+set_property(CACHE QEACP_RENDERER PROPERTY STRINGS GL2 NULL)
+if(NOT QEACP_RENDERER MATCHES "^(GL2|NULL)$")
+    message(FATAL_ERROR "QEACP_RENDERER must be GL2 or NULL (got '${QEACP_RENDERER}')")
+endif()
+
 # The engine side of the platform layer, in C
 set(EACP_ENGINE_HOST_SOURCES
     ${SOURCE_DIR}/eacp/in_eacp.c
-    ${SOURCE_DIR}/eacp/tr_null.c
 )
+if(QEACP_RENDERER STREQUAL "NULL")
+    list(APPEND EACP_ENGINE_HOST_SOURCES ${SOURCE_DIR}/eacp/tr_null.c)
+else()
+    include(renderer_gl2_eacp)
+endif()
 
 # The mixer's device layer: SNDDMA_* on MakeASound, in C++ but outside the
 # engine object library and the app, in a static library of its own
@@ -119,6 +130,16 @@ set(EACP_ENGINE_TARGET ${EACP_CLIENT_BINARY}-engine)
 add_library(${EACP_ENGINE_TARGET} OBJECT ${EACP_ENGINE_SOURCES})
 
 add_executable(${EACP_CLIENT_BINARY} ${EACP_APP_SOURCES} $<TARGET_OBJECTS:${EACP_ENGINE_TARGET}>)
+
+if(QEACP_RENDERER STREQUAL "GL2")
+    target_sources(${EACP_CLIENT_BINARY} PRIVATE
+        ${QEACP_RENDERER_GL2_CXX}
+        $<TARGET_OBJECTS:${QEACP_RENDERER_GL2_TARGET}>)
+    target_include_directories(${EACP_CLIENT_BINARY} PRIVATE ${SOURCE_DIR}/renderergl2/eacp)
+    target_compile_definitions(${EACP_CLIENT_BINARY} PRIVATE
+        $<$<COMPILE_LANGUAGE:CXX>:QEACP_RENDERER_GL2=1>)
+    target_link_libraries(${EACP_CLIENT_BINARY} PRIVATE ${QEACP_RENDERER_GL2_LIBRARIES})
+endif()
 
 # What the SDL client is built with, less SDL and OpenAL
 set(EACP_CLIENT_DEFINITIONS ${CLIENT_DEFINITIONS})
@@ -165,6 +186,13 @@ target_include_directories(${EACP_ENGINE_TARGET} PRIVATE
     ${SOURCE_DIR}/eacp)
 target_compile_definitions(${EACP_ENGINE_TARGET} PRIVATE ${EACP_CLIENT_DEFINITIONS})
 target_compile_options(${EACP_ENGINE_TARGET} PRIVATE ${CLIENT_COMPILE_OPTIONS})
+
+if(QEACP_RENDERER STREQUAL "GL2")
+    # what the SDL client's static renderer is built with: the client's
+    # definitions beside the renderer's own
+    target_compile_definitions(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${EACP_CLIENT_DEFINITIONS})
+    target_compile_options(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${CLIENT_COMPILE_OPTIONS})
+endif()
 
 target_include_directories(${EACP_CLIENT_BINARY} PRIVATE ${SOURCE_DIR}/eacp)
 target_link_libraries(${EACP_CLIENT_BINARY} PRIVATE

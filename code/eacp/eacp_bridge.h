@@ -168,16 +168,20 @@ int QEACP_Host_InputSelfTest( void );
 
 /*
 -----------------------------------------------------------------------------
-Renderer backend (implemented in C++ on eacp's GPU module) - Phase 2
+Renderer backend - Phase 5a
 
 The window belongs to the app, so the renderer receives it rather than
 creating it: QEACP_Host_GetWindowInfo for glconfig_t, QEACP_Host_Window for
-refimport_t.IN_Init. The backend interface itself is the seam under
-renderergl2's GL calls, code/renderergl2/tr_rhi.h (Phase 2); until it has an
-eacp implementation the eacp client links the null renderer,
-code/eacp/tr_null.c.
+refimport_t.IN_Init, QEACP_Host_SetWindowSize for r_mode. The renderer is
+renderergl2 on its eacp RHI (code/renderergl2/eacp/: GLimp_* in
+tr_glimp_eacp.c, the RHI in tr_rhi_eacp.c/.cpp), or the null renderer
+code/eacp/tr_null.c with -DQEACP_RENDERER=NULL. The view hands renderergl2
+its GPU frame through code/renderergl2/eacp/RendererEacp.h.
 -----------------------------------------------------------------------------
 */
+
+/* Resize the window so its drawable is width x height pixels (r_mode). */
+void QEACP_Host_SetWindowSize( int width, int height );
 
 #ifdef __cplusplus
 }

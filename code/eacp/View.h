@@ -11,16 +11,18 @@ using namespace eacp;
 
 // The game's window contents, and the engine's host.
 //
-// update() is the main loop: the engine is started on the first refresh -
+// render() is the main loop: the engine is started on the first refresh -
 // the first moment there is certainly a window, sized, for the renderer to
 // read - and stepped one Com_Frame per refresh after that, the way Emscripten
 // steps it from requestAnimationFrame. The display link paces it; the engine
 // does not sleep on top of that (com_maxfps 0, non-blocking NET_Sleep).
 //
-// render() only clears: the null renderer (tr_null.c) draws nothing. When the
-// eacp backend of renderergl2 arrives, Com_Frame moves into render(), around
-// which eacp keeps open the Frame the backend draws into - dhewm3 had to make
-// the same move (its sys/eacp/View.cpp).
+// It runs in render() rather than update() because renderergl2's eacp backend
+// draws into the GPU::Frame eacp keeps open only there (RendererEacp.h) -
+// the move dhewm3 made too (its sys/eacp/View.cpp). update() polls input
+// ahead of it and follows the engine out when it has quit. With the null
+// renderer (QEACP_RENDERER=NULL) render() runs the engine the same way and
+// the frame is only cleared.
 //
 // The view's key and mouse callbacks go to Input.h.
 struct View final : GPU::GPUView
@@ -42,6 +44,7 @@ struct View final : GPU::GPUView
 
 private:
     void startEngine();
+    void quitIfEngineHas();
 
     bool engineStarted = false;
     bool quitting = false;
