@@ -478,6 +478,61 @@ char *Sys_DefaultHomeStatePath(void)
 
 #endif
 
+#ifdef QEACP_HOST
+/*
+==================
+Sys_HostHomeDataPath
+
+ioquake3-eacp's game data setup (code/eacp/GameData.cpp) runs before Com_Init
+and needs the directory fs_homedatapath will default to. The Sys_*Path
+functions above cache their answer on first use, before com_homepath exists,
+and on Linux may ask the XDG migration question; this computes the same
+directory into the caller's buffer without either. A com_homepath on the
+command line is not followed: the setup stands aside when one is given.
+==================
+*/
+void Sys_HostHomeDataPath( char *out, int size )
+{
+	const char *home = getenv( "HOME" );
+
+	out[0] = '\0';
+
+	if( !home || !*home )
+		return;
+
+#ifdef __APPLE__
+	Com_sprintf( out, size, "%s%cLibrary/Application Support/%s", home, PATH_SEP, HOMEPATH_NAME );
+#else
+	{
+		char configPath[ MAX_OSPATH ];
+		char legacyPath[ MAX_OSPATH ];
+		const char *xdg;
+		const char *flatpak = getenv( "FLATPAK_ID" );
+
+		if( ( xdg = getenv( "XDG_CONFIG_HOME" ) ) != NULL && *xdg )
+			Com_sprintf( configPath, sizeof( configPath ), "%s%c%s", xdg, PATH_SEP, HOMEPATH_NAME );
+		else
+			Com_sprintf( configPath, sizeof( configPath ), "%s%c.config%c%s", home, PATH_SEP, PATH_SEP, HOMEPATH_NAME );
+
+		Com_sprintf( legacyPath, sizeof( legacyPath ), "%s%c%s", home, PATH_SEP, HOMEPATH_NAME_UNIX_LEGACY );
+
+		// Sys_ShouldUseLegacyHomePath's choice: the legacy directory while it
+		// exists and the XDG config directory does not (Flatpaks always XDG)
+		if( ( !flatpak || !*flatpak ) && access( configPath, F_OK ) != 0 && access( legacyPath, F_OK ) == 0 )
+		{
+			Q_strncpyz( out, legacyPath, size );
+			return;
+		}
+
+		if( ( xdg = getenv( "XDG_DATA_HOME" ) ) != NULL && *xdg )
+			Com_sprintf( out, size, "%s%c%s", xdg, PATH_SEP, HOMEPATH_NAME );
+		else
+			Com_sprintf( out, size, "%s%c.local%cshare%c%s", home, PATH_SEP, PATH_SEP, PATH_SEP, HOMEPATH_NAME );
+	}
+#endif
+}
+#endif
+
 /*
 ================
 Sys_SteamPath

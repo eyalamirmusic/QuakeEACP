@@ -183,6 +183,35 @@ its GPU frame through code/renderergl2/eacp/RendererEacp.h.
 /* Resize the window so its drawable is width x height pixels (r_mode). */
 void QEACP_Host_SetWindowSize( int width, int height );
 
+/*
+-----------------------------------------------------------------------------
+Game data setup (C, code/sys/sys_main.c and code/eacp/gamedata_extract.c),
+called by code/eacp/GameData.cpp before QEACP_Init: when no Quake III data
+is found, the app offers the Q3A demo or the user's own data before the
+engine starts.
+-----------------------------------------------------------------------------
+*/
+#define QEACP_DATA_PATH_MAX 1024
+
+typedef struct {
+	char	installPath[ QEACP_DATA_PATH_MAX ];		/* fs_basepath's default */
+	char	homeDataPath[ QEACP_DATA_PATH_MAX ];	/* fs_homedatapath's default */
+	char	steamPath[ QEACP_DATA_PATH_MAX ];
+	char	gogPath[ QEACP_DATA_PATH_MAX ];
+	char	microsoftStorePath[ QEACP_DATA_PATH_MAX ];
+	char	appPath[ QEACP_DATA_PATH_MAX ];			/* macOS: fs_apppath */
+} qeacpDataPaths_t;
+
+/* The default search roots FS_Startup will use, for argv[0]. Empty strings
+   for those the platform has none of. Must not be called when com_homepath
+   is set on the command line (the home path does not follow it). */
+void QEACP_GetDataPaths( const char *argv0, qeacpDataPaths_t *paths );
+
+/* Writes the tar member `member` (no leading "./") of the gzip'd tarball
+   starting `offset` bytes into `archivePath` to `outPath`. 0 on success. */
+int QEACP_ExtractTarGzMember( const char *archivePath, long offset,
+	const char *member, const char *outPath );
+
 #ifdef __cplusplus
 }
 #endif

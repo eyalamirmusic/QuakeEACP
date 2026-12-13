@@ -118,6 +118,29 @@ char *Sys_DefaultHomeConfigPath(void) { return Sys_DefaultHomePath(); }
 char *Sys_DefaultHomeDataPath(void)   { return Sys_DefaultHomePath(); }
 char *Sys_DefaultHomeStatePath(void)  { return Sys_DefaultHomePath(); }
 
+#ifdef QEACP_HOST
+/*
+================
+Sys_HostHomeDataPath
+
+Sys_DefaultHomePath's directory, for ioquake3-eacp's game data setup
+(code/eacp/GameData.cpp), which runs before Com_Init: computed into the
+caller's buffer, without caching it before com_homepath exists.
+================
+*/
+void Sys_HostHomeDataPath( char *out, int size )
+{
+	TCHAR szPath[MAX_PATH];
+
+	out[0] = '\0';
+
+	if( !SUCCEEDED( SHGetFolderPathA( NULL, CSIDL_APPDATA, NULL, 0, szPath ) ) )
+		return;
+
+	Com_sprintf( out, size, "%s%c%s", szPath, PATH_SEP, HOMEPATH_NAME );
+}
+#endif
+
 /*
 ================
 Sys_SteamPath

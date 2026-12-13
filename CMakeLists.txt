@@ -169,6 +169,7 @@ include(client)
 include(eacp_client)
 include(basegame)
 include(missionpack)
+include(eacp_client_qvms)
 
 include(post_configure)
 include(installer)

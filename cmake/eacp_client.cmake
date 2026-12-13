@@ -85,6 +85,8 @@ endif()
 # The engine side of the platform layer, in C
 set(EACP_ENGINE_HOST_SOURCES
     ${SOURCE_DIR}/eacp/in_eacp.c
+    # the game data setup's installer unpacking (GameData.h), on ioq3's zlib
+    ${SOURCE_DIR}/eacp/gamedata_extract.c
 )
 if(QEACP_RENDERER STREQUAL "NULL")
     list(APPEND EACP_ENGINE_HOST_SOURCES ${SOURCE_DIR}/eacp/tr_null.c)
@@ -108,6 +110,8 @@ set(EACP_APP_SOURCES
     ${SOURCE_DIR}/eacp/Host.cpp
     ${SOURCE_DIR}/eacp/FallbackTimer.h
     ${SOURCE_DIR}/eacp/FallbackTimer.cpp
+    ${SOURCE_DIR}/eacp/GameData.h
+    ${SOURCE_DIR}/eacp/GameData.cpp
     ${SOURCE_DIR}/eacp/eacp_bridge.h
 )
 
@@ -202,6 +206,9 @@ target_link_libraries(${EACP_CLIENT_BINARY} PRIVATE
     ${EACP_CLIENT_LIBRARIES}
     ${EACP_SOUND_LIBRARY}
     eacp-gpu
+    # HTTP for the game data setup's demo download (GameData.h): NSURLSession,
+    # WinHTTP, or libcurl on Linux
+    eacp-network
     MakeASound)
 # ioq3's manifest is left out with the .rc above, so the linker makes one
 set(EACP_CLIENT_LINK_OPTIONS ${CLIENT_LINK_OPTIONS})

@@ -1065,4 +1065,42 @@ int QEACP_ExitCode( void )
 {
 	return sys_hostExitCode;
 }
+
+/*
+=================
+QEACP_GetDataPaths
+
+Where FS_Startup will look for game data, for the host's game data setup
+(code/eacp/GameData.cpp), which runs before QEACP_Init. The install path is
+set the way Sys_HostStartup sets it (it sets it again, to the same value).
+Command-line overrides (+set fs_basepath and friends) are the caller's to
+apply.
+=================
+*/
+void Sys_HostHomeDataPath( char *out, int size );
+
+static void Sys_HostCopyPath( char *out, int size, const char *path )
+{
+	Q_strncpyz( out, path ? path : "", size );
+}
+
+void QEACP_GetDataPaths( const char *argv0, qeacpDataPaths_t *paths )
+{
+	char binary[ MAX_OSPATH ];
+
+	memset( paths, 0, sizeof( *paths ) );
+
+	Q_strncpyz( binary, argv0 ? argv0 : "", sizeof( binary ) );
+	Sys_SetBinaryPath( Sys_Dirname( binary ) );
+	Sys_SetDefaultInstallPath( DEFAULT_BASEDIR );
+
+	Sys_HostCopyPath( paths->installPath, sizeof( paths->installPath ), Sys_DefaultInstallPath( ) );
+	Sys_HostHomeDataPath( paths->homeDataPath, sizeof( paths->homeDataPath ) );
+	Sys_HostCopyPath( paths->steamPath, sizeof( paths->steamPath ), Sys_SteamPath( ) );
+	Sys_HostCopyPath( paths->gogPath, sizeof( paths->gogPath ), Sys_GogPath( ) );
+	Sys_HostCopyPath( paths->microsoftStorePath, sizeof( paths->microsoftStorePath ), Sys_MicrosoftStorePath( ) );
+#ifdef __APPLE__
+	Sys_HostCopyPath( paths->appPath, sizeof( paths->appPath ), Sys_DefaultAppPath( ) );
+#endif
+}
 #endif

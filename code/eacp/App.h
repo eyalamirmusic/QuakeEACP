@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FallbackTimer.h"
+#include "GameData.h"
 #include "Host.h"
 #include "Input.h"
 #include "View.h"
@@ -31,13 +32,30 @@ struct App
 {
     App()
     {
-        window.setContentView(view);
-        view.focus();
+        // With game data to start on (or the setup turned off), the window
+        // holds the game from the start, as it always has. Without, it holds
+        // the setup's view until the setup is done (GameData.h); the engine
+        // does not start before then (View::render).
+        const auto ready = GameData::prepare();
+
+        if (ready)
+            showGame();
+        else
+            window.setContentView(setup.view());
 
         window.events.onActivationChanged = [](bool isKey)
         { Input::setFocus(isKey); };
 
         Host::attach(window, gameInput, view);
+
+        if (!ready)
+            setup.begin([this] { showGame(); });
+    }
+
+    void showGame()
+    {
+        window.setContentView(view);
+        view.focus();
     }
 
     ~App()
@@ -54,6 +72,9 @@ struct App
     Graphics::GameInput gameInput {window};
 
     View view;
+
+    // The game data setup and its view, before the engine starts
+    GameData::Setup setup {window};
 
     // Steps the engine while the display link does not (G10). Destroyed
     // first, so it never calls into a view that is going away.

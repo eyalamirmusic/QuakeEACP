@@ -57,6 +57,10 @@ $DataDir = if ($env:QEACP_DEMO_DATA) { $env:QEACP_DEMO_DATA } else { 'C:\Data\q3
 $CapRoot = if ($env:QEACP_CAPTURES) { $env:QEACP_CAPTURES } else { 'C:\Data\QuakeEACP-captures' }
 $Timeout = if ($env:GATE_TIMEOUT) { [int]$env:GATE_TIMEOUT } else { 300 }
 $Box = $env:COMPUTERNAME.ToLowerInvariant()
+
+# ioquake3-eacp's game data setup (code/eacp/GameData.h) never asks here: the
+# runs set com_basegame, which already turns it off, and this makes sure.
+$env:QEACP_DATA_SETUP = '0'
 $DemoFile = Join-Path $RegressionDir 'demos\gate.dm_68'
 $Exe = Join-Path $Build 'ioquake3.exe'
 

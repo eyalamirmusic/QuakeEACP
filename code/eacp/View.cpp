@@ -2,6 +2,7 @@
 
 #include "View.h"
 #include "FallbackTimer.h"
+#include "GameData.h"
 #include "Host.h"
 #include "Input.h"
 #include "eacp_bridge.h"
@@ -39,8 +40,9 @@ void View::startEngine()
     engineStarted = true;
 
     // As main() received them (eacp snapshots argv in Main.cpp), argv[0]
-    // included: Sys_HostStartup is main() up to its loop.
-    arguments.assign(Apps::commandLineArgs().begin(), Apps::commandLineArgs().end());
+    // included: Sys_HostStartup is main() up to its loop. The game data
+    // setup adds its own right after argv[0] (GameData.h).
+    arguments = GameData::engineArguments();
 
     if (arguments.empty())
         arguments.emplace_back("ioquake3-eacp");
@@ -95,10 +97,14 @@ void View::render(GPU::Frame& frame)
     // Not before the host has the window: a first paint can come while the
     // App is still being built (setContentView), before Host::attach, and
     // the renderer's GLimp_Init needs the window.
+    // Nor before the game data setup has finished (GameData.h).
     if (!quitting && QEACP_Host_Window() != nullptr)
     {
         if (!engineStarted)
-            startEngine();
+        {
+            if (GameData::isReady())
+                startEngine();
+        }
         else
             QEACP_Frame();
     }

@@ -45,6 +45,10 @@ Box=$(printf '%s' "$Box" | tr '[:upper:]' '[:lower:]')
 DemoFile=$RegressionDir/demos/gate.dm_68
 ExeName=ioquake3
 
+# ioquake3-eacp's game data setup (code/eacp/GameData.h) never asks here: the
+# runs set com_basegame, which already turns it off, and this makes sure.
+export QEACP_DATA_SETUP=0
+
 die() { echo "gate.sh: $*" >&2; exit 2; }
 
 usage() {
