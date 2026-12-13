@@ -806,14 +806,14 @@ captures):
   `QEACP_Frame` between `Renderer::beginFrame` and `endFrame`, and `update` only
   polls input and follows a quit. The engine starts at the first render after the
   host has the window. Checked on `win-desktop`: `render` keeps running while the
-  window is minimised on D3D12, so G10 stays closed on Windows. G20.
+  window is minimised on D3D12, so G10 stays closed on Windows. G21.
 - **Window size.** `r_mode` (not -2) resizes the window to the mode through
   `QEACP_Host_SetWindowSize`; `r_mode -2` takes the drawable's size. The view's
   sample count is 1 (the target is what is drawn into).
 - **Capabilities.** `glRefConfig` is zeroed apart from VAOs and `uint32` VAO-cache
   indices; no FBOs, so `r_hdr`, `r_postProcess` and
   `r_ext_framebuffer_multisample` are forced to 0 and mips are built on the CPU.
-  `glConfig.maxTextureSize` is 16384, because eacp has no query (G21). Cube maps and
+  `glConfig.maxTextureSize` is 16384, because eacp has no query (G22). Cube maps and
   compressed textures are refused with a one-time warning (5b/5f).
 - **Diagnostics.** `r_eacpLogDraws N` logs every draw of the next N frames
   (program, shader, texture, sampling, state bits, first vertex, uniforms), and
@@ -962,9 +962,9 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 | G17 | **`KeyCode` gaps** (found in Phase 4) | **open**: no Insert, Pause, PrintScreen, ScrollLock, NumLock, F13–F15 or Menu; keypad Enter arrives as Return on Windows | binds on those keys; `K_KP_ENTER` | None |
 | G18 | **No `WM_XBUTTON*` handling on Windows** (found in Phase 4; see G8) | **open** | `MOUSE4`/`MOUSE5` | None |
 | G19 | **`WM_SYSKEYDOWN` goes to `DefWindowProc`** on Windows (found in Phase 4) | **open**, not tested: a lone Alt or F10 may open the window's system menu and take the keys | Alt and F10 binds | Handle `WM_SYSKEYDOWN`/`WM_SYSKEYUP` as key events and swallow them (keeping Alt+F4) |
-| G20 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **open** | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`; a frame stepped elsewhere must skip drawing (the backend drops draws with no frame open). Or eacp could let an app begin a `Frame` on demand |
-| G21 | **No device limits query** for the largest texture size (found in 5a) | **open** | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
-| G22 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
+| G21 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **open** | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`; a frame stepped elsewhere must skip drawing (the backend drops draws with no frame open). Or eacp could let an app begin a `Frame` on demand |
+| G22 | **No device limits query** for the largest texture size (found in 5a) | **open** | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
+| G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**: eacp has formats, but the RHI converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload | memory, and 16-bit or float images (none in 5a; lightmaps and HDR in 5b/5d) | Map `GL_R8`/`GL_RG8`/`GL_RGBA16F` to eacp formats when 5b/5d need them |
 
 | # | Risk | Where it bites | Workaround |
 | --- | --- | --- | --- |
@@ -1002,9 +1002,9 @@ Numbered `G#` so eacp issues can refer to them. Statuses are from an audit of ea
 17. Windows `WM_SYSKEYDOWN/UP` as key events rather than `DefWindowProc` (G19)
 18. A way to begin a `Frame` outside `GPUView::render`, or a documented contract
     that `render` keeps being called while the window is minimised or occluded on
-    every backend (G20, with item 11)
+    every backend (G21, with item 11)
 19. A device limits query: largest texture size, and at least the colour
-    attachment and sample-count limits (G21)
+    attachment and sample-count limits (G22)
 
 ---
 
