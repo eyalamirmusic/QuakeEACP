@@ -917,6 +917,9 @@ static void EacpReserve( int numVertices, int numIndices )
 		free( eacp.vertices );
 		eacp.maxVertices = numVertices + numVertices / 2;
 		eacp.vertices = malloc( sizeof( *eacp.vertices ) * eacp.maxVertices );
+
+		if ( !eacp.vertices )
+			ri.Error( ERR_FATAL, "eacp: out of memory for a draw's %d vertices", numVertices );
 	}
 
 	if ( numIndices > eacp.maxIndices )
@@ -924,10 +927,10 @@ static void EacpReserve( int numVertices, int numIndices )
 		free( eacp.indices );
 		eacp.maxIndices = numIndices + numIndices / 2;
 		eacp.indices = malloc( sizeof( *eacp.indices ) * eacp.maxIndices );
-	}
 
-	if ( !eacp.vertices || !eacp.indices )
-		ri.Error( ERR_FATAL, "eacp: out of memory for a draw" );
+		if ( !eacp.indices )
+			ri.Error( ERR_FATAL, "eacp: out of memory for a draw's %d indices", numIndices );
+	}
 }
 
 /*

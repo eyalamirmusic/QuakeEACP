@@ -92,7 +92,8 @@ void View::render(GPU::Frame& frame)
     (void) pass;
 #endif
 
-    quitIfEngineHas();
+    // An engine that quit in this frame is followed out by the next update():
+    // Apps::quit from inside a render does not end the app's loop.
 }
 
 void View::quitIfEngineHas()
