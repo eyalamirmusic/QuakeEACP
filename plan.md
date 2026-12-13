@@ -7,16 +7,18 @@ GPU) and [MakeASound](https://github.com/eyalamirmusic/MakeASound) (audio device
 I/O). The template is the dhewm3 port: `git -C ~/Code/dhewm3 show 1b8e61d^:plan.md`.
 
 **Status (December 2026): work is paused here, at a stopping point.** Phases 0–4
-and 5a–5e are done: the CMake build with eacp and MakeASound (0), the regression
+and 5a–5f are done: the CMake build with eacp and MakeASound (0), the regression
 gate (1), the renderer seam under renderergl2 (2), the software mixer on MakeASound
 (3), `ioquake3-eacp` on the eacp host (4), and renderergl2 on an eacp RHI: frame,
 2D, menu and console (5a), the world with fogpass and dlights (5b), GPU MD3/IQM
 animation, flares through occlusion queries, `ForwardDlight` and portals (5c), the
 HDR pipeline with MSAA, auto-exposure, the tonemap and GPU mips (5d), and sun
-shadows: cascades with depth clamp, the shadow mask and lightall's sun (5e). All of
-it is verified on Windows (D3D12), macOS (Metal, on `macbook`) and Linux (Vulkan),
-with `regression/gate.ps1` and its POSIX twin `regression/gate.sh` (Phase 5,
-"Integration of 5c/5d (cross-platform)" and "Acceptance (5e)"). Early Phase 7: the
+shadows: cascades with depth clamp, the shadow mask and lightall's sun (5e), SSAO,
+the depth blurs, pshadows, sun rays, bokeh, greyscale, cubemaps and `r_dlightMode
+2` (5f). All of it is verified on Windows (D3D12), macOS (Metal, on `macbook`) and
+Linux (Vulkan), with `regression/gate.ps1` and its POSIX twin `regression/gate.sh`
+(Phase 5, "Integration of 5c/5d (cross-platform)", "Acceptance (5e)" and
+"Integration of 5f-A/5f-B (cross-platform)"). Early Phase 7: the
 null renderer and `ioq3ded` build and run on Linux and macOS, which have the G10
 fallback timer. 5e is merged into `main`. 5f is done: 5f-A (SSAO,
 `r_shadowBlur`, pshadows, sun rays, bokeh, greyscale) and 5f-B (cubemaps,
@@ -39,9 +41,11 @@ nor 5f needed an eacp change.
   - G52: scene captures need `r_autoExposure 0`; the cause of Metal's occasional
     one-fixed-time-frame offset is not found.
   - One scene run exited early without an explanation and was not reproduced.
-  - Linux X11 never ran (Wayland only); the `showcase` and `vanilla` profiles have
-    not been run on macOS or Linux; a real minimise/occlusion on macOS is untested
-    (G10); mirrors are untested (no mirror in the demo maps).
+  - Linux X11 never ran (Wayland only); `vanilla` has not run on Linux (no GL
+    build there; `showcase` ran on all three in the 5f integration); a real
+    minimise/occlusion on macOS is untested (G10); mirrors are untested (no
+    mirror in the demo maps); parallax is drawn without it, and the demo's
+    content cannot show the difference (5f integration).
   - G16: no uncapped mode, so `timedemo` and benchmarks are capped at the display
     rate.
   - The proposed eacp issues (§5) are not filed yet.
@@ -51,6 +55,13 @@ nor 5f needed an eacp change.
   - 5f-A: G55 (SSAO's per-pixel noise is each compiler's own) and G56 (sun rays
     weaker on macOS, GL and Metal alike; not investigated). Bokeh is reachable
     only through the test cvar `r_forceBlurFactor`.
+  - 5f-B: G70 (cube sampling is always seamless; compare against GL with
+    `r_arb_seamless_cube_map 1`). Not run: `misc_cubemap`/`env.json` maps, DDS
+    cubemaps, `exportCubemaps`, cubemaps with MSAA, WebGPU (G6, G14).
+  - 5f integration: the combined features were not run with MSAA, `r_hdr 0` or
+    `r_dlightMode 2`. G57: MSAA captures on D3D12 are not hash-repeatable.
+    `bytesPerTexel` in `tr_rhi_eacp.cpp` is unused since 5d
+    (a warning on clang and gcc).
 - **Machines and data.** How to run the gate is in `regression/README.md` (Windows,
   macOS/Linux, targeted scenes, the headless KWin). Where:
   - Windows: build on `ssh win` in `C:\Code\QuakeEACP` with
@@ -1651,6 +1662,96 @@ and seamless GL is the like-for-like one.
   with or without 5f-B (as `main`'s did in 5e): the gate's per-frame readback,
   not the cubes.
 
+**Integration of 5f-A/5f-B (cross-platform)** (branch `phase5f-int`: the two
+branches merged into `main` at 22e9b69d, 5f-A first).
+
+- **Conflicts** were only side by side: both added fields to `qeacpDraw_t`, to the
+  backend's state (5f-A's GL occlusion queries and counters, 5f-B's
+  `boundCubes[]`, `boundFace` and counters), a `gfxmeminfo` line each, and both
+  removed different forcings in `RHI_InitCapabilities`. Now **nothing is forced
+  off**: `r_ssao`, `r_shadowBlur`, `r_drawSunRays`, `r_cubeMapping`, the
+  `cg_shadows 4` latch and the `r_dlightMode 2` latch are all gone. In
+  `QEacpR_BindTarget` 5f-A's occlusion query set goes on the pass descriptor
+  before 5f-B's choice between a cube face pass (`beginMultiTargetPass`) and a
+  plain one, so either pass counts.
+- **Semantic checks** (no fix needed): 5f-B added no program ids (it was to count
+  down from 127), so ids are 0-7 and 5f-A's 8-12, inside the key's 7 bits
+  (20-22 and 52-55). Variant bits are per program: texturecolor's
+  `QEACP_TEXTURECOLOR_DEPTH` (0x1) and lightall's 17 (`0x1ffff`) never share a
+  key; the pipeline key holds bits 32-47 and lightall's 17th in bit 62, bit 63
+  is a cube face target, 56-61 are free; the program key's 17 variant bits
+  (4-20) stay under the program at bit 24. 5f-A added nothing to lightall (SSAO
+  is applied by texturecolor blits in `RB_PostProcess`; pshadow, depthBlur,
+  bokeh and greyscale are their own programs, at most 2 textures), so lightall
+  is at 7 of 8 slots with 5f-B's cube (G13). 5f-A's images are all 2D on
+  `TB_COLORMAP`/`TB_DIFFUSEMAP` and `TB_LIGHTMAP` (read from `boundTextures[]`),
+  5f-B's cube on `TB_CUBEMAP` (`boundCubes[]`), so a cube on a unit never hides
+  a depth image there. A cubemap view's prepass under SSAO or the sun does not
+  copy depth out of a cube face (5f-B's guard in `RHI_CopyFramebufferToTexture`);
+  GL's copy there reads past the 128² FBO, and the screen-space images it would
+  feed are redrawn by the main view before anything shows them.
+- **Acceptance**, every frame (`r_gateCaptureEvery 1`, `--perceptual`), captures
+  `p5fi-*`. "Combo" is `r_forceSun 1 r_shadowBlur 1 r_ssao 1 r_cubeMapping 1
+  r_drawSunRays 1 cg_shadows 4 r_arb_seamless_cube_map 1`, GL and eacp alike;
+  "showcase" is the gate's profile (`r_forceSun 1 r_ssao 1 r_cubeMapping 1
+  r_genNormalMaps 1 r_parallaxMapping 1`). The combo's eacp counters
+  (`nextdemo "gfxmeminfo; quit"`, 800/800 identical to the run without it; macOS
+  and Linux alike):
+  884 ssao, 3368 depth blur, 906 depth-to-colour blits, 49042 pshadow draws,
+  2850 occlusion queries, 11134 draws into cube faces, 101068 lightall draws
+  reading a cube.
+  - **Windows** (`win` build, `win-desktop` RTX 5070 Ti, D3D12;
+    `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\p5fi-*`): default, `r_hdr 0
+    r_postProcess 0` and the sun 800/800 identical to `main`'s (`p5e-eacp-def`,
+    `p5e-eacp-def-ldr`, `p5e-eacp-sun1`); every 5f-A and 5f-B eacp capture
+    (`p5fa-eacp*-*`, `p5fb-eacp*-*`, including SSAO with `r_hdr 0`, cube mode 1
+    with `r_hdr 0`, with `r_pbr 1` and with the sun) rerun with its own cvars
+    800/800 identical, except the two with MSAA: greyscale 775/800 and SSAO
+    787/800, perceptually 0.000 (worst max 11 and 1). That is MSAA's own
+    repeatability on D3D12, not the merge: two cold runs of the same exe differ
+    as much (781 and 789/800), and so do plain MSAA against `p5d-eacp-msaa`
+    (784/800) and the 5e sun with MSAA against `p5e-eacp-sun-msaa` (785/800)
+    (G57). Combo: GL against eacp **0.118**, 16.8% of pixels, worst frames
+    360-365 (0.50-0.57), worst max 166; three cold eacp runs 800/800 (the combo
+    moves GL by 16.26 from the default; SSAO alone is 0.168 here, G55).
+    Showcase: GL against eacp 0.140 (18.9%), against seamless GL **0.131**
+    (17.0%), worst 0.62 (364); eacp twice 800/800; the GL exe's showcase 800/800
+    identical to `p5d-showcase`, its default to `p5fa-gl-def`. Counters here
+    (x86_64; arm64's differ by a few draws, G51): 48974 pshadow, 11122 cube face
+    and 101048 cube-reading lightall draws, the rest as below.
+  - **macOS** (`macbook`, Metal; `p5fi-mac-*`): default, `r_hdr 0 r_postProcess
+    0` and the sun 800/800 identical to `p5e-mac-eacp-*`; every 5f-A and 5f-B
+    eacp capture (`p5fa-mac-eacp*-*`: SSAO, sun with `r_shadowBlur`, pshadows and
+    `cg_shadows 0`, sun rays with and without the sun, bokeh and its crossfade,
+    greyscale 0.5 and 1; `p5fb-mac-eacp*-*`: cube modes 1 and 2, `r_dlightMode`
+    1 and 2) rerun with its own cvars is 800/800 identical. Combo: GL against
+    eacp **0.047**, 8.10% of pixels, worst frames 360-364 (0.24), worst max 220;
+    two cold eacp runs 800/800 (the combo moves GL by 16.2 from the default, 2.14
+    on top of the sun). Showcase, **first run on macOS**: GL against eacp 0.067
+    (10.6%), against seamless GL **0.056** (8.23%), worst 0.29 (364); eacp twice
+    800/800, GL twice 800/800. The `vanilla` profile (renderergl1, the SDL app),
+    **first run on macOS**: 800 frames, twice 800/800.
+  - **Linux** (`linux`, Vulkan, headless KWin; `p5fi-vk-*`; GL reference macOS's
+    `p5fi-mac-gl-*`, copied over): default, LDR and sun 800/800 identical to
+    `p5e-vk-*`; every `p5fa-vk-eacp*-*` and `p5fb-vk-eacp*-*` rerun 800/800
+    identical. Combo: two cold runs 800/800; against macOS GL 0.201 (15.7%),
+    worst 3.95 at frame 184: the sun rays, which macOS draws weaker (G56; 5f-A's
+    sun rays alone read 0.118 here, worst 3.9 at 184). Showcase, **first run on
+    Linux**: twice 800/800; against seamless macOS GL **0.107** (14.7%), worst
+    0.47 (364; SSAO alone is 0.128 here, G55), against default GL 0.116. The eacp
+    exe links renderergl2 only, so `vanilla` there is the default profile (Linux
+    has no GL build to run it with).
+  - **Parallax.** eacp still draws lightall's parallax bit without parallax, but
+    `r_parallaxMapping 0` and 1 are 800/800 identical in GL as well on the demo
+    (macOS) and in eacp everywhere: `r_genNormalMaps` gives no height to offset
+    by, so the showcase profile does not exercise it.
+- **D3D12 MSAA is not repeatable** (found here, G57): a handful of frames per run
+  differ by 1-22 levels between cold runs of one exe, at any MSAA capture; the
+  gate's hash comparison of MSAA captures needs `--perceptual` (mean 0.000).
+- **Not run:** the combo with MSAA or `r_hdr 0`; `r_dlightMode 2` with the combo;
+  cube mode 2 with SSAO; a map with its own `q3gl2_sun`, `misc_cubemap` or
+  parallax content.
+
 ### Phase 6: removal
 
 All of this happens once the eacp build passes the default, showcase and vanilla
@@ -1863,7 +1964,7 @@ The 75 uniforms become a per-family uniform struct, filled from the existing
 
 Numbered `G#` so eacp issues can refer to them. G1–G15 are from an audit of eacp
 `origin/develop` @ `4c42f99e`; G16 on were found during the port, and their statuses
-are as of when they were found. G25–G29, G33–G39, G41–G49 and G57–G69 are unused. Gaps marked
+are as of when they were found. G25–G29, G33–G39, G41–G49 and G58–G69 are unused. Gaps marked
 "ours" are in this port, not eacp, and have no eacp issue.
 
 | # | Gap / risk | Status | Where it bites | Workaround |
@@ -1903,6 +2004,7 @@ are as of when they were found. G25–G29, G33–G39, G41–G49 and G57–G69 ar
 | G54 | **A depth copy is a draw** (found in 5e) | **open**, ours; eacp has no depth blit or copy | the MSAA depth resolve and the direct-to-window depth copy (`QEacpR_CopyDepth`): a pass with a full-plane quad writing fragment depth, only when the view's depth is read (sun, SSAO); and the frame target is always `sampleableDepth`, which on D3D12 is a typeless resource and a pair of barriers per pass that attaches it | Make the frame target sampleable only when `r_hdr 0` without MSAA has a sun (a redefinition, as targets are now); eacp: `Frame::copyDepth` (and a depth resolve), which D3D12 and Vulkan have natively |
 | G55 | **SSAO's noise is not GL's, pixel for pixel** (found in 5f-A) | **open, by nature** (not a bug found) | `r_ssao 1` GL against eacp: average mean 0.07 (Metal) to 0.17 (D3D12) over 10-20% of pixels, against 0.002-0.007 without SSAO; with MSAA 0.35 on D3D12 | `ssao_fp.glsl` rotates its taps per pixel by `mod(123456789., 1e-7 + 256. * dot(tex, r))` and its `sin`/`cos`: a float32 quotient near 10^4 whose rounding (FMA contraction, the driver's compiler, `sin` of an argument in the thousands) decides the angle, so each backend's compiler draws its own noise of the same strength. The SSAO itself is the same picture (the feature moves GL by mean 2.27 over 40% of pixels, eacp by 2.28). Would need a hash-based rotation in both GLSL and EDSL to match exactly |
 | G56 | **Sun rays are weaker on macOS, on GL and Metal alike** (found in 5f-A) | **open**, not investigated | `r_drawSunRays 1` changes the picture by mean 0.036 on macOS (GL and Metal: the same numbers) and 0.137-0.140 on Windows GL, D3D12 and Vulkan (worst frame 183: 2.06 against 5.7-5.8), so Vulkan against macOS's GL reference reads 0.118 | Each backend matches its own platform's GL (D3D12 0.007, Metal 0.002), so not an eacp backend bug; something platform-dependent before the backend (the window, the sun-ray FBO formats). Compare Vulkan with a Linux GL build to place it |
+| G57 | **eacp with MSAA is not repeatable on D3D12** (found integrating 5f) | **open**, not investigated | `r_ext_framebuffer_multisample 4`: two cold runs of one exe are 781-789/800 hash-identical, a different handful of frames each run, by 1-22 levels (perceptual mean 0.000); plain MSAA against `p5d-eacp-msaa` 784/800, the sun with MSAA against `p5e-eacp-sun-msaa` 785/800, so it predates 5f. Without MSAA every capture is 800/800 | Compare MSAA captures with `--perceptual`. Not yet checked on Metal and Vulkan, nor on GL; the resolve (eacp's) or the driver's MSAA rasterization would be the places to look |
 | G70 | **Cube sampling is always seamless** (found in 5f-B) | **open, by nature**; eacp has no per-sampler seamless switch (Metal and Vulkan are seamless, D3D12 always) | `r_cubeMapping` against GL's default `r_arb_seamless_cube_map 0`, which filters each face alone: 0.024 against 0.012 (D3D12) and 0.016 against 0.002 (Metal) with seamless GL, the difference along face edges in the low mips | Compare against GL with `r_arb_seamless_cube_map 1`; GL's non-seamless filtering is the artefact, not eacp's |
 
 | # | Risk | Where it bites | Workaround |
