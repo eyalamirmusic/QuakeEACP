@@ -134,6 +134,16 @@ from draw to draw are uniforms instead.
 #define QEACP_SHADOWMASK_FILTER2	0x0002
 #define QEACP_SHADOWMASK_CASCADE	0x0004
 
+/* 5f-B: cube maps (r_cubeMapping). lightall's USE_CUBEMAP, set only on a draw
+   that has a cube on TB_CUBEMAP and u_EnableTextures.w on (the GL program
+   with USE_CUBEMAP adds the cube times that w, so a draw without either adds
+   exactly nothing and is the variant without the bit); with BOXPARALLAX
+   (r_cubeMapping 2, USE_BOX_CUBEMAP_PARALLAX) the reflection is intersected
+   with the cube's box. BOXPARALLAX is the 17th lightall bit: the pipeline
+   key keeps it apart from the 16-bit variant field (tr_rhi_eacp.cpp). */
+#define QEACP_LIGHTALL_CUBEMAP		0x8000
+#define QEACP_LIGHTALL_BOXPARALLAX	0x10000
+
 /* The per-vertex records of a static geometry's side buffer
    (QEacpR_GeometryDefineExtra), in float4s: an MD3's frames are
    position, normal and tangent per vertex per frame (frame-major); an IQM's
@@ -296,6 +306,11 @@ typedef struct {
 	float			primaryLightColor[4];	/* u_PrimaryLightColor */
 	float			primaryLightAmbient[4];	/* u_PrimaryLightAmbient */
 	float			fbufScale[4];			/* r_FBufScale: 1 / vidWidth, 1 / vidHeight */
+
+	/* 5f-B: cube maps (lightall with QEACP_LIGHTALL_CUBEMAP) */
+	unsigned int	cubeTexture;		/* TB_CUBEMAP: a cube texture (QEacpR_TextureDefineCube);
+										   lightInfo.z is ROUGHNESS_MIPS (from r_cubemapSize) */
+	float			cubeMapInfo[4];		/* u_CubeMapInfo: (cube origin - view origin, 1) / parallax radius */
 } qeacpDraw_t;
 
 /* GLS_* bits, as the C++ half reads stateBits. tr_rhi_eacp.c checks each
@@ -455,6 +470,39 @@ void	QEacpR_GenerateMipmaps( unsigned int id );
 
 /* The largest sample count a target can have (GL_MAX_SAMPLES), 0 for none. */
 int		QEacpR_MaxSamples( void );
+
+/*
+-----------------------------------------------------------------------------
+Cube targets (5f-B): r_cubeMapping's environment cubes, which views render
+into face by face (tr.renderCubeFbo), and r_dlightMode 2's shadow cubes,
+which faces are copied into (RB_CapShadowMap).
+
+A cube texture is a render target of six size x size faces in the order GL
+names them (GL_TEXTURE_CUBE_MAP_POSITIVE_X + face: +X, -X, +Y, -Y, +Z, -Z,
+which is eacp's order too). GL renders a face with its texel row 0 at the
+bottom of the viewport and eacp at the top, so a draw into a face goes out
+with clip y negated (the C half does it on the MVP) and the pipeline's front
+face reversed to match (the key's top bit): the face's texels are then GL's,
+and sampling it with GL's directions reads what GL reads.
+-----------------------------------------------------------------------------
+*/
+
+/* (Re)creates texture `id` as a cube render target of `levels` mip levels
+   (filled by QEacpR_GenerateMipmaps), with a depth plane per face when
+   `depth` is set. */
+void	QEacpR_TextureDefineCube( unsigned int id, int size, int levels, int format, int depth );
+
+/* glBindFramebuffer of an FBO whose colour attachment is face `face` of cube
+   target `cube` (tr.renderCubeFbo): draws, clears go there, with the face's
+   own depth plane. Any QEacpR_BindTarget leaves the face. */
+void	QEacpR_BindCubeFace( unsigned int cube, int face );
+
+/* glCopyTexSubImage2D into face `face` of cube target `cube`: the box (x, y,
+   width, height) of the bound target, GL window coordinates, onto the face's
+   texels from (0, 0), as GL copies rows (the box's bottom row into texel row
+   0); nearest, and where the box leaves the bound target (GL leaves those
+   texels undefined) the target's edge. Leaves the binding as it was. */
+void	QEacpR_CopyToCubeFace( unsigned int cube, int face, int x, int y, int width, int height );
 
 /* Counters for r_speeds-like diagnostics: draws, pipelines and program
    variants built, static geometry bytes on the GPU. */
