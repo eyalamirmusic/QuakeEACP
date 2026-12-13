@@ -41,6 +41,14 @@
 #include <string>
 #include <vector>
 
+// eacp has fonts (Graphics::Font) on macOS and Windows only: on Linux the
+// setup view draws the progress bar without its text.
+#if defined(__APPLE__) || defined(_WIN32)
+#define QEACP_SETUP_TEXT 1
+#else
+#define QEACP_SETUP_TEXT 0
+#endif
+
 namespace QEACP::GameData
 {
 // Looks for game data, for the command line eacp was given. True when the
@@ -69,8 +77,10 @@ struct SetupView final : eacp::Graphics::View
     std::string progressText;
 
 private:
+#if QEACP_SETUP_TEXT
     eacp::Graphics::Font headingFont {eacp::Graphics::FontOptions().withSize(22.f)};
     eacp::Graphics::Font textFont {eacp::Graphics::FontOptions().withSize(14.f)};
+#endif
 };
 
 // The dialog, the picker and the download. begin() returns at once; onReady

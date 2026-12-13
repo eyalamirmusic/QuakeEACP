@@ -131,12 +131,6 @@ bool isRegularFile(const fs::path& path)
     return fs::is_regular_file(path, error);
 }
 
-bool isDirectory(const fs::path& path)
-{
-    std::error_code error;
-    return fs::is_directory(path, error);
-}
-
 long long fileSize(const fs::path& path)
 {
     std::error_code error;
@@ -455,12 +449,14 @@ void SetupView::paint(Graphics::Context& g)
     const auto width = std::max(bounds.w - 2.f * left, 100.f);
     auto y = std::max(bounds.h * 0.5f - 60.f, 40.f);
 
+#if QEACP_SETUP_TEXT
     g.setColor(Graphics::Color::white());
     g.drawText(heading, {left, y}, headingFont);
     y += 34.f;
 
     g.setColor(Graphics::Color::gray(0.75f));
     g.drawText(detail, {left, y}, textFont);
+#endif
     y += 30.f;
 
     if (progress < 0.f)
@@ -473,10 +469,13 @@ void SetupView::paint(Graphics::Context& g)
 
     g.setColor(Graphics::Color::fromRGB(0xc8641e));
     g.fillRoundedRect({left, y, width * std::clamp(progress, 0.f, 1.f), barHeight}, 4.f);
+
+#if QEACP_SETUP_TEXT
     y += barHeight + 26.f;
 
     g.setColor(Graphics::Color::gray(0.75f));
     g.drawText(progressText, {left, y}, textFont);
+#endif
 }
 
 Setup::Setup(Graphics::Window& windowToUse)
