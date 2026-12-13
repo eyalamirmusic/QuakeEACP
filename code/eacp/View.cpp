@@ -1,6 +1,7 @@
 // ioquake3-eacp: the window's contents, and the engine's host (View.h).
 
 #include "View.h"
+#include "FallbackTimer.h"
 #include "Host.h"
 #include "Input.h"
 #include "eacp_bridge.h"
@@ -65,6 +66,25 @@ void View::update(Threads::FrameTime)
     quitIfEngineHas();
 }
 
+void View::stepWithoutFrame()
+{
+    if (quitting || !engineStarted)
+        return;
+
+    // what update() does ahead of a displayed frame
+    update({});
+
+    if (quitting)
+        return;
+
+    // No Renderer::beginFrame: with no frame open the backend records
+    // nothing, so this frame's draws are dropped and nothing is presented.
+    QEACP_Frame();
+
+    // Outside any render, so the app can be followed out right away.
+    quitIfEngineHas();
+}
+
 void View::render(GPU::Frame& frame)
 {
 #if QEACP_RENDERER_GL2
@@ -94,6 +114,10 @@ void View::render(GPU::Frame& frame)
 
     // An engine that quit in this frame is followed out by the next update():
     // Apps::quit from inside a render does not end the app's loop.
+
+    // Stamped at the end, so that a long frame (the engine's start, a map
+    // load) is not taken for a stopped display link.
+    FallbackTimer::renderCalled();
 }
 
 void View::quitIfEngineHas()
@@ -103,7 +127,12 @@ void View::quitIfEngineHas()
     if (!quitting && engineStarted && QEACP_QuitRequested())
     {
         quitting = true;
-        setContinuous(false);
+
+        // No setContinuous(false) here: this runs inside the display link's
+        // tick (update), and on Linux stopping the link replaces the very
+        // callback that is running, which then renders through a destroyed
+        // closure (G24). render() does nothing once quitting, and the app's
+        // loop ends at Apps::quit's async step anyway.
         Apps::quit(QEACP_ExitCode());
     }
 }

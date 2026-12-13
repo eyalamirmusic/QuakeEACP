@@ -1,4 +1,5 @@
-if(NOT BUILD_CLIENT OR NOT BUILD_RENDERER_GL2)
+# The GL renderers are the SDL client's (they use SDL for the GL context)
+if(NOT BUILD_SDL_CLIENT OR NOT BUILD_RENDERER_GL2)
     return()
 endif()
 
