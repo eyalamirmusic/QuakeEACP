@@ -1,0 +1,79 @@
+# The one CI lane: the Web build (Emscripten, WebGPU), deployed to GitHub
+# Pages. No tests run here; regression/web/run.mjs is the Web build's check,
+# run by hand (regression/README.md, plan.md's Web step).
+#
+# The site is the build's build-web/site (cmake/eacp_web.cmake lays it out):
+# index.html, GameData.js, ioquake3-eacp.js and ioquake3-eacp.wasm, the QVMs
+# embedded in the wasm. Every path in it is relative, so it is served from
+# https://<owner>.github.io/<repo>/ as from anywhere. It is single-threaded
+# (no SharedArrayBuffer), so it needs no COOP/COEP headers, which Pages
+# cannot send. No game data is in it: the page fetches the Q3A demo from
+# archive.org in the player's browser, or takes the player's own paks.
+
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Web build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The host's own compiler builds the QVM tools (q3lcc, q3asm: an
+      # ExternalProject outside the Emscripten toolchain, cmake/utils/
+      # qvm_tools.cmake), which build the QVMs the wasm embeds.
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      # 7.0.0: the Emscripten the Web build is made and checked with on macOS
+      # (Homebrew's emcc 7.0.0)
+      - name: Install Emscripten
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.0
+          actions-cache-folder: emsdk-cache
+
+      - name: Cache CPM packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.cpm-cache
+          key: cpm-${{ hashFiles('cmake/Eacp.cmake', 'cmake/MakeASound.cmake', 'cmake/CPM.cmake') }}
+
+      - name: Configure
+        env:
+          CPM_SOURCE_CACHE: ${{ github.workspace }}/.cpm-cache
+        run: emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-web --parallel
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build-web/site
+
+  deploy:
+    name: Deploy
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

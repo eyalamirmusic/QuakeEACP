@@ -28,6 +28,12 @@
 //   --size <WxH>        the window (gate: 640x480; otherwise 1280x720)
 //   --timeout <n>       give up after n seconds (300)
 //   --headful           a visible window instead of headless
+//   --base <path>       serve the site under this path only (/QuakeEACP/, as
+//                       GitHub Pages does), to catch a path that is not
+//                       relative
+//   --choose            smoke/shots: start as a first visit does, with the
+//                       page's choice (Play the demo) and the download's
+//                       progress, instead of a remembered choice of the demo
 //   --browser <name>    chrome (the default, headless, over the DevTools
 //                       protocol) or safari (macOS, a window, over
 //                       safaridriver's WebDriver; see launchSafari for the
@@ -101,6 +107,8 @@ function parse(argv)
             case '--timeout': options.timeout = Number(value()); break;
             case '--headful': options.headful = true; break;
             case '--browser': options.browser = value(); break;
+            case '--choose': options.choose = true; break;
+            case '--base': options.base = value(); break;
             default: die(`unknown option ${flag}`);
         }
     }
@@ -120,6 +128,7 @@ function parse(argv)
               .find(p => fs.existsSync(p));
 
     options.browser ??= 'chrome';
+    options.base = ('/' + (options.base ?? '') + '/').replace(/\/+/g, '/');
     if (!['chrome', 'safari'].includes(options.browser))
         die('--browser is chrome or safari');
     if (options.browser === 'chrome' && (!options.chrome || !fs.existsSync(options.chrome)))
@@ -242,6 +251,17 @@ function serve(options, capture, log)
     {
         const url = new URL(request.url, 'http://localhost');
 
+        // --base: the site only under that path, as GitHub Pages serves a
+        // project's (/<repo>/), so a path that is not relative fails here
+        if (!url.pathname.startsWith(options.base))
+        {
+            log(`run.mjs: 404 for ${url.pathname} (outside ${options.base})`);
+            response.writeHead(404);
+            response.end();
+            return;
+        }
+        url.pathname = '/' + url.pathname.slice(options.base.length);
+
         if (request.method === 'POST' && url.pathname === '/qeacp/log')
         {
             const parts = [];
@@ -285,6 +305,7 @@ function serve(options, capture, log)
         if (!file.startsWith(options.site) && file !== options.data || !fs.existsSync(file)
             || !fs.statSync(file).isFile())
         {
+            log(`run.mjs: 404 for ${request.url}`);
             response.writeHead(404);
             response.end();
             return;
@@ -499,7 +520,7 @@ function harnessScript(options)
     }
 
     return `(() => {
-    localStorage.setItem('ioquake3.gameData', 'demo');
+    ${options.choose ? '' : "localStorage.setItem('ioquake3.gameData', 'demo');"}
     const decode = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
     const state = window.qeacpHarnessState = {frames: 0, gateFrames: 0, pending: 0, errors: [], exited: null};
 
@@ -517,7 +538,7 @@ function harnessScript(options)
     setInterval(() => {
         if (!lines.length) return;
         state.pending++;
-        fetch('/qeacp/log', {method: 'POST', body: JSON.stringify(lines.splice(0))})
+        fetch('qeacp/log', {method: 'POST', body: JSON.stringify(lines.splice(0))})
             .catch(() => {}).finally(() => state.pending--);
     }, 200);
 
@@ -536,7 +557,7 @@ function harnessScript(options)
         const rgba = context.getImageData(0, 0, width, height).data;
         state.gateFrames++;
         state.pending++;
-        fetch('/qeacp/frame?n=' + frame + '&w=' + width + '&h=' + height + '&png=' + (writePng ? 1 : 0),
+        fetch('qeacp/frame?n=' + frame + '&w=' + width + '&h=' + height + '&png=' + (writePng ? 1 : 0),
               {method: 'POST', body: rgba})
             .catch(e => state.errors.push(String(e)))
             .finally(() => state.pending--);
@@ -626,7 +647,7 @@ async function main()
     };
 
     const server = await serve(options, capture, line);
-    const base = `http://127.0.0.1:${server.address().port}`;
+    const base = `http://127.0.0.1:${server.address().port}${options.base.replace(/\/$/, '')}`;
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'qeacp-web-'));
     const browser = options.browser === 'safari' ? await launchSafari(options)
                                                  : await launchChrome(options, profile);
@@ -685,6 +706,43 @@ async function main()
         console.log(`run.mjs: gate: ${hashes.length} frames, exit ${last.exited}, ${webgpuErrors} WebGPU errors, `
                     + `${last.errors.length} capture errors -> ${options.out}`);
         return finish(hashes.length > 0 && !webgpuErrors && !last.errors.length ? 0 : 1);
+    }
+
+    // --choose: the first visit's choice, made as a player makes it, and the
+    // demo's download with the page's progress bar on the way
+    if (options.choose)
+    {
+        let offered = false;
+        for (let i = 0; i < 60 && !offered; i++)
+        {
+            await wait(500);
+            offered = await browser.evaluate(`!document.getElementById('choose').classList.contains('hidden')`);
+        }
+        await shot('choose.png');
+        if (!offered)
+        {
+            console.error('run.mjs: the page never offered the choice');
+            return finish(1);
+        }
+
+        await browser.evaluate(`document.getElementById('playDemo').click()`);
+
+        let progress = '';
+        for (let i = 0; i < 40 && !/[1-9]/.test(progress); i++)
+        {
+            await wait(250);
+            progress = await browser.evaluate(`(() => {
+                const bar = document.getElementById('bar');
+                const fill = document.getElementById('fill');
+                return bar && !bar.classList.contains('hidden') && parseFloat(fill.style.width) > 0
+                    ? fill.style.width : '';
+            })()`);
+        }
+        if (progress)
+        {
+            await shot('download.png');
+            console.log(`run.mjs: the demo's download showed progress (${progress})`);
+        }
     }
 
     // smoke / shots: wait for "Click to play", click, play
