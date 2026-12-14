@@ -1598,6 +1598,13 @@ const void *RB_ExportCubemaps(const void *data)
 		return (const void *)(cmd + 1);
 	}
 
+	// the Web: no readback inside a frame, so the files would be all zeros
+	if (!RHI_SupportsReadback())
+	{
+		ri.Printf(PRINT_WARNING, "exportCubemaps: the GPU cannot be read back here (the Web), nothing exported\n");
+		return (const void *)(cmd + 1);
+	}
+
 	if (cmd)
 	{
 		FBO_t *oldFbo = glState.currentFBO;

@@ -490,6 +490,12 @@ void	QEacpR_Submit( void );
    attached to an FBO. */
 int		QEacpR_ReadPixels( int x, int y, int width, int height, void *rgba );
 
+/* Whether QEacpR_ReadPixels can read back from where it is called: always on
+   the desktops; never in the Web's animation frame, where the engine runs
+   (eacp's Device::supportsReadback: the wait for the GPU needs main()'s
+   stack), so QEacpR_ReadPixels returns 0 there. */
+int		QEacpR_SupportsReadback( void );
+
 /*
 -----------------------------------------------------------------------------
 Render targets (5d). The engine's FBOs, on eacp render-target textures.
