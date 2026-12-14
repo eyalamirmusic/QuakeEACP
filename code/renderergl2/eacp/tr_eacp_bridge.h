@@ -172,6 +172,18 @@ from draw to draw are uniforms instead.
 #define QEACP_LIGHTALL_CUBEMAP		0x8000
 #define QEACP_LIGHTALL_BOXPARALLAX	0x10000
 
+/* Parallax mapping: lightall's USE_PARALLAXMAP (r_parallaxMapping 1, on a
+   LIGHTDEF_USE_PARALLAXMAP stage: an _nh normal map or a normalParallaxMap
+   stage, its height in the alpha), with RELIEF the binary search
+   USE_RELIEFMAP adds (r_parallaxMapping 2), and with PARALLAXSHADOWS
+   USE_PARALLAXMAP_SHADOWS (r_parallaxMapShadows). Only with NORMALMAP, and
+   never on an animated entity, as tr_glsl.c defines them.
+   r_parallaxMapOffset is a uniform (lightInfo's w). Bits 17-19 of the
+   variant: the pipeline key puts them in its bits 56-58. */
+#define QEACP_LIGHTALL_PARALLAX			0x20000
+#define QEACP_LIGHTALL_RELIEF			0x40000
+#define QEACP_LIGHTALL_PARALLAXSHADOWS	0x80000
+
 /* The per-vertex records of a static geometry's side buffer
    (QEacpR_GeometryDefineExtra), in float4s: an MD3's frames are
    position, normal and tangent per vertex per frame (frame-major); an IQM's
@@ -289,7 +301,7 @@ typedef struct {
 	float			dlightInfo[4];
 
 	float			lightOrigin[4];
-	float			lightInfo[4];	/* u_LightRadius, r_deluxeSpecular */
+	float			lightInfo[4];	/* u_LightRadius, r_deluxeSpecular, ROUGHNESS_MIPS, r_parallaxMapOffset */
 	float			normalScale[4];
 	float			specularScale[4];
 	float			enableTextures[4];

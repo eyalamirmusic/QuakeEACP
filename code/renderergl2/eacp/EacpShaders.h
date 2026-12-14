@@ -32,9 +32,9 @@
 //     and bone matrices out of storage buffers by vertexId()
 //     (EacpShaderAnimation.h), the EDSL having one per-vertex stream and no
 //     uniform arrays; the *_VERTEXANIM / *_BONEANIM variant bits switch them.
-//   - Not here yet: the sun's shadow map, parallax and cube maps (5e/5f).
-//     (5e added the sun's mask and 5f-B the cube maps to lightall; parallax
-//     is still drawn without.)
+//   - lightall's sun mask (5e), cube maps (5f-B) and parallax (r_parallaxMapping
+//     1 and 2, r_parallaxMapShadows: the *_PARALLAX bits, whose search loops
+//     are unrolled in EacpShaderStages.h) are variant bits like the rest.
 
 #include "EacpShaderAnimation.h"
 #include "EacpShaderStages.h"
@@ -329,12 +329,12 @@ struct LightAllProgram final : ShaderProgram
             lightColor = lightColor * lightmapRgb;
         }
 
-        auto diffuse = sample(diffuseMap, coords.xy());
-        auto alpha = diffuse.w() * fragmentColor.w();
-        setDiscardBelow(alpha * alphaTest.x() + alphaTest.y(), 0.0f);
-
         if (fastLight)
         {
+            auto diffuse = sample(diffuseMap, coords.xy());
+            auto alpha = diffuse.w() * fragmentColor.w();
+            setDiscardBelow(alpha * alphaTest.x() + alphaTest.y(), 0.0f);
+
             setFragment(float4(diffuse.xyz() * lightColor, alpha));
             return;
         }
@@ -357,6 +357,50 @@ struct LightAllProgram final : ShaderProgram
         auto surfNormal = select(frontFacing(), -varNormal.xyz(), varNormal.xyz());
         auto E = normalize(float3(varNormal.w(), varTangent.w(), varBitangent.w()));
 
+        // A direction in the surface's tangent space: GLSL's v * tangentToWorld,
+        // tangentToWorld = mat3(var_Tangent, var_Bitangent, surfNormal)
+        auto toTangent = [&](const Float3& v)
+        { return float3(dot(v, varTangent.xyz()), dot(v, varBitangent.xyz()), dot(v, surfNormal)); };
+
+        // USE_PARALLAXMAP (r_parallaxMapping 1, RELIEF at 2): the diffuse,
+        // normal and specular maps are read where the view ray meets the
+        // height field in the normal map's alpha; normalScale.w is the
+        // parallax depth (r_baseParallax or the stage's parallaxDepth),
+        // lightInfo.w r_parallaxMapOffset. The light and deluxe maps keep
+        // their own coordinates, as in the GLSL.
+        const bool parallax = has(QEACP_LIGHTALL_PARALLAX) && has(QEACP_LIGHTALL_NORMALMAP);
+        auto depthAt = [&](const Float2& st) -> Float { return 1.f - sample(normalMap, st).w(); };
+
+        Float2 mapCoords = coords.xy(); // the diffuse, normal and specular maps'
+
+        if (parallax)
+        {
+            auto offsetDir = toTangent(E);
+            auto ds = offsetDir.xy() * (-normalScale.w() / offsetDir.z());
+
+            mapCoords = mapCoords
+                        + ds
+                              * rayIntersectDisplaceMap(depthAt,
+                                                        mapCoords,
+                                                        ds,
+                                                        lightInfo.w(),
+                                                        has(QEACP_LIGHTALL_RELIEF));
+        }
+
+        // USE_PARALLAXMAP_SHADOWS (r_parallaxMapShadows): a light is shadowed
+        // where the ray from the parallaxed point towards it hits the height
+        // field
+        auto parallaxShadow = [&](const Float3& L)
+        {
+            auto offsetDir = toTangent(L);
+            return lightRay(depthAt, mapCoords, offsetDir.xy() * (normalScale.w() / offsetDir.z()));
+        };
+        const bool parallaxShadows = parallax && has(QEACP_LIGHTALL_PARALLAXSHADOWS);
+
+        auto diffuse = sample(diffuseMap, mapCoords);
+        auto alpha = diffuse.w() * fragmentColor.w();
+        setDiscardBelow(alpha * alphaTest.x() + alphaTest.y(), 0.0f);
+
         auto toLight = varLightDir.xyz();
 
         if (deluxemap)
@@ -376,7 +420,7 @@ struct LightAllProgram final : ShaderProgram
 
         if (has(QEACP_LIGHTALL_NORMALMAP))
         {
-            auto texel = sample(normalMap, coords.xy());
+            auto texel = sample(normalMap, mapCoords);
             auto nx = (texel.x() - 0.5f) * normalScale.x();
             auto ny = (texel.y() - 0.5f) * normalScale.y();
             auto nz = sqrt(clamp((0.25f - nx * nx) - ny * ny, 0.f, 1.f));
@@ -411,6 +455,9 @@ struct LightAllProgram final : ShaderProgram
             shadowValue = value;
         }
 
+        if (parallaxShadows)
+            lightColor = lightColor * parallaxShadow(toLight);
+
         auto ambientColor = lightColor;
 
         if (vector)
@@ -435,7 +482,7 @@ struct LightAllProgram final : ShaderProgram
         auto specular = specularScale * 1.f;
 
         if (has(QEACP_LIGHTALL_SPECULARMAP))
-            specular = sample(specularMap, coords.xy()) * specularScale;
+            specular = sample(specularMap, mapCoords) * specularScale;
 
         auto diffuseRgb = diffuse.xyz();
         auto specularRgb = specular.xyz();
@@ -530,7 +577,12 @@ struct LightAllProgram final : ShaderProgram
             if (!modulate)
                 sunReflectance = sunReflectance + diffuseRgb;
 
-            result = result + primaryLightColor.xyz() * *shadowValue * sunReflectance * NL2;
+            auto sunLight = primaryLightColor.xyz() * *shadowValue;
+
+            if (parallaxShadows)
+                sunLight = sunLight * parallaxShadow(L2);
+
+            result = result + sunLight * sunReflectance * NL2;
         }
 
         if (pbr)
@@ -554,7 +606,7 @@ struct LightAllProgram final : ShaderProgram
     Uniform<Float4> viewOrigin;
     Uniform<Float4> alphaTest;
     Uniform<Float4> lightOrigin;
-    Uniform<Float4> lightInfo; // u_LightRadius, r_deluxeSpecular, ROUGHNESS_MIPS (5f-B)
+    Uniform<Float4> lightInfo; // u_LightRadius, r_deluxeSpecular, ROUGHNESS_MIPS (5f-B), r_parallaxMapOffset
     Uniform<Float4> ambientLight;
     Uniform<Float4> directedLight;
     Uniform<Float4> normalScale;
