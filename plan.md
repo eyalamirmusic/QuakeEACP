@@ -63,12 +63,26 @@ Web is not started: an Emscripten configure stops with a `FATAL_ERROR`.
    and a perceptual gate against the D3D12/Metal captures.
 4. **CI for the Web:** an Emscripten `ioquake3-eacp` job in `build.yml`.
 
+**Cleanup goals (December 2026, the user's list):**
+
+1. Remove unused code for platforms and paths we don't use: 32-bit, SDL,
+   OpenAL, GL, PPC/sparc/alpha, the 32-bit QVM JITs, MinGW/BSD/Solaris.
+2. All code on modern EDSL, eacp and MakeASound patterns (audit pending).
+3. Every advanced graphics feature checked on the EDSL backend.
+4. The Web: Emscripten/WebGPU (remaining work step 3, being scoped).
+5. Vanilla mode may be given up (already a non-goal, below).
+6. Zero build warnings on every supported target.
+
+Supported targets: Windows x64 (MSVC), macOS arm64 (and x86_64 in a universal
+build), Linux x86_64 and aarch64, and the Web (`code/web/`,
+`cmake/platforms/emscripten.cmake` stay). Progress on 1, 5 and 6 is recorded in
+Phase 6, "Dead code and warnings".
+
 **Non-goals** (dropped from the plan; the as-built records below stay as history):
 
 - 5g vanilla mode (`r_vanilla`) and its gl1 reference gate.
-- The rest of Phase 6: deleting the leftover SDL/GL/OpenAL sources (optional,
-  nothing builds them; list in Phase 6) and renaming `ioquake3-eacp` →
-  `ioquake3`. The SDL build itself is removed (done).
+- Renaming `ioquake3-eacp` → `ioquake3`. (Deleting the leftover SDL/GL/OpenAL
+  sources is back in scope: cleanup goal 1.)
 - Any SDL/GL-client work: there is no SDL client any more.
 - The `showcase` profile as a target, and graphics coverage past what the gate
   runs: maps with `q3gl2_sun`, `misc_cubemap`/`env.json`, DDS cubemaps,
@@ -94,7 +108,8 @@ macOS/Linux, targeted scenes, the headless KWin). Where:
   `C:\Build\QuakeEACP\gate-build.bat`; anything graphical (the gate) on `ssh
   win-desktop`. Captures and references in
   `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\`.
-- macOS: build and test only on `macbook`, `~/Code/QuakeEACP/build`.
+- macOS: build and test on studio (since 2026-12-14; earlier records name
+  `macbook`, `~/Code/QuakeEACP/build`).
 - Linux: `ssh linux`, `~/Code/QuakeEACP/build`; when the KDE session is locked,
   run under a headless `kwin_wayland --virtual --no-lockscreen`.
 - Data: the Q3A demo pak in `~/Data/q3demo` (`C:\Data\q3demo`), the `iqm`
