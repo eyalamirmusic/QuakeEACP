@@ -39,7 +39,10 @@ live** at https://eyalamirmusic.github.io/QuakeEACP/ (the first run built in
 3m15s and deployed in 9s; Phase 7's "Live site"). Every advanced graphics
 feature was checked on D3D12, Metal and Vulkan (Phase 5's "Graphics feature
 check (December 2026)"), and the code audited against EDSL, eacp and MakeASound
-patterns (Phase 6's "EDSL/eacp/MakeASound audit").
+patterns (Phase 6's "EDSL/eacp/MakeASound audit"). The fixes it called for
+(remaining work step 4) are done on `fix-small`, `fix-cubemaps`, `fix-parallax`
+and `fix-d3d12-904`, merged on `fix-int` (Phase 5's "Graphics fixes (December
+2026)"); `main` is not moved yet.
 
 **Remaining work, in order:**
 
@@ -65,34 +68,31 @@ patterns (Phase 6's "EDSL/eacp/MakeASound audit").
    mean 2.5/255, see there). The archive.org fetch from the github.io origin is
    verified.
 4. **Graphics fixes** (from the feature check, Phase 5's "Graphics feature check
-   (December 2026)"), in order:
-   1. **D3D12 debug-layer error at startup, intermittent:** `D3D12 ERROR: A
-      single command list cannot write to multiple buffers within a particular
-      swapchain [#904 COMMAND_LIST_MULTIPLE_SWAPCHAIN_BUFFER_REFERENCES]`, 0.5 s
-      after start. With break-on-error it killed the process (0xC000041D) in
-      about 25 of 70 first-pass runs; all passed on retry. Likely the first
-      frames' present path, `QEACP::Renderer::present()`/`endFrame`
-      (`code/renderergl2/eacp/tr_rhi_eacp.cpp:1092-1185`), or eacp's D3D12
-      swapchain handling.
-   2. **DDS cubemaps refused:** "eacp: uploading pixels into a cube map is not
-      supported" (`tr_rhi_eacp.c:1130-1142`); `cubemaps/<map>/NNN.dds` with
-      `r_cubeMapping 1` loses those reflections. Fix cube-face uploads.
-   3. **`exportCubemaps` writes all-zero DDS files** (14 files × 393 KB):
-      `RHI_ReadPixels` (`tr_rhi_eacp.c:3183-3185`) leaves the buffer zeroed when
-      `QEacpR_ReadPixels` fails on a cube face; the caller is
-      `tr_backend.c:1583-1628`. Fix cube-face readback.
-   4. **Parallax mapping does nothing:** `r_parallaxMapping 1/2` with real `_nh`
-      maps is identical to normal mapping on all backends. It was never
-      implemented in the EDSL lightall (`tr_rhi_eacp.c:2399`,
-      `EacpShaders.h:35-37`). Implement both modes.
-   5. **Vulkan validation at map load:** `VUID-vkCmdDraw-None-09600` ×21.
-      RE_EndRegistration calls RB_ShowImages (`tr_init.c:1485`), which samples
-      never-written depth images in UNDEFINED layout. Minor.
-   6. **The Web demo shows "PLEASE ENTER YOUR CD KEY"** as its first menu. The
-      demo normally skips it; it doesn't block `map`.
-   7. **Bump the Pages workflow's actions off Node 20:** checkout, cache,
-      upload-artifact, setup-emsdk and deploy-pages target the deprecated Node
-      20 (warnings on the first run). Small.
+   (December 2026)"): **done** on `fix-int`, as built in Phase 5's "Graphics
+   fixes (December 2026)":
+   1. **D3D12 #904 at startup** (`COMMAND_LIST_MULTIPLE_SWAPCHAIN_BUFFER_REFERENCES`,
+      0xC000041D with break-on-error in about 25 of 70 runs): **done**
+      (`fix-d3d12-904`); window resizes wait until no frame is open.
+   2. **DDS cubemaps refused:** **done** (`fix-cubemaps`), cube-face uploads.
+   3. **`exportCubemaps` wrote all-zero DDS files:** **done** (`fix-cubemaps`),
+      cube-face readback.
+   4. **Parallax mapping did nothing:** **done** (`fix-parallax`), both modes
+      and `r_parallaxMapShadows` in the EDSL lightall; scene `parallax`.
+   5. **Vulkan `VUID-vkCmdDraw-None-09600` at map load:** **done**
+      (`fix-small`), `RB_ShowImages` skips depth images.
+   6. **"PLEASE ENTER YOUR CD KEY" as the demo's first menu** (on the Web and,
+      in a fresh home, the desktops): **done** (`fix-small`), any key in
+      standalone mode.
+   7. **Pages actions off Node 20:** **done** (`fix-small`), Node 24 majors.
+
+   Left: compressed (BC) DDS cubemaps, partial mip chains, and cube faces on
+   the Web (untested); Vulkan relief mode (`r_parallaxMapping 2`) is not
+   hash-repeatable on linux's Asahi driver (implicit LODs; as upstream);
+   parallax not run on WebGPU; the eacp hazard in `GPUView-Windows.cpp`
+   (resize under an open frame), with a proposed patch: an eacp issue to
+   file; #820 `CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE` once per run on
+   D3D12; the Pages workflow's new action versions run first with the next
+   push to `main`; the CD key path with retail paks is untried.
 5. **Optional refactors** (from the audit, Phase 6's "EDSL/eacp/MakeASound
    audit", with size and risk there): the `GLSL_SetUniform*` cache and
    `EacpResolveProgram`, GL enums as the seam's vocabulary, the 84-byte vertex
@@ -108,7 +108,7 @@ patterns (Phase 6's "EDSL/eacp/MakeASound audit").
    optional (remaining work step 5).
 3. Every advanced graphics feature checked on the EDSL backend: **done** (Phase
    5's "Graphics feature check (December 2026)"); every one must also work, and
-   the fixes are open (remaining work step 4).
+   the fixes are done on `fix-int` (remaining work step 4).
 4. The Web: Emscripten/WebGPU (remaining work step 3): **done and live**.
 5. Vanilla mode may be given up (already a non-goal, below).
 6. Zero build warnings on every supported target.
@@ -126,7 +126,7 @@ Phase 6, "Dead code and warnings".
 - Any SDL/GL-client work: there is no SDL client any more.
 - Graphics coverage past what the gate and the feature check run:
   `r_cubemapSize` other than 128, mirrors, bokeh from a mod's `refdefex_t`.
-  (Parallax mapping, DDS cubemaps and `exportCubemaps` are open work, step 4; the
+  (Parallax mapping, DDS cubemaps and `exportCubemaps` are fixed, step 4; the
   showcase profile, `q3gl2_sun`, `misc_cubemap`/`env.json`, the combined
   features with MSAA, `r_hdr 0` or `r_dlightMode 2`, and MSAA on Metal/Vulkan
   are checked: Phase 5's "Graphics feature check (December 2026)".)
@@ -149,8 +149,9 @@ macOS/Linux, targeted scenes, the headless KWin). Where:
   `C:\Build\QuakeEACP\gate-build.bat`; anything graphical (the gate) on `ssh
   win-desktop`. Captures and references in
   `C:\Data\QuakeEACP-captures\desktop-b3fdcl1\`.
-- macOS: build and test on studio (since 2026-12-14; earlier records name
-  `macbook`, `~/Code/QuakeEACP/build`).
+- macOS: build and test on `macbook`, `~/Code/QuakeEACP/build` (again as of
+  2026-12-14; studio was used earlier that day, its captures under
+  `~/Data/QuakeEACP-captures/eyalsmacstudio`).
 - Linux: `ssh linux`, `~/Code/QuakeEACP/build`; when the KDE session is locked,
   run under a headless `kwin_wayland --virtual --no-lockscreen`.
 - Data: the Q3A demo pak in `~/Data/q3demo` (`C:\Data\q3demo`), the `iqm`
@@ -1849,7 +1850,7 @@ hash against the 5f-int eacp captures. The fixes are remaining work step 4.
   - Metal: no API or shader-validation messages.
 - **Failing** (remaining work step 4): the D3D12 #904 startup error, DDS
   cubemaps, `exportCubemaps`, parallax mapping, Vulkan `VUID-vkCmdDraw-None-09600`
-  at map load.
+  at map load. All fixed since: "Graphics fixes (December 2026)" below.
 - **Not tested:**
   - Vulkan on Windows: the pinned eacp `43de65c4` has Vulkan only on
     Linux/Android.
@@ -1857,6 +1858,118 @@ hash against the 5f-int eacp captures. The fixes are remaining work step 4.
   - Compressed textures (TC_NONE), `r_showtris` (G2), visible dynamic lights
     (none in the demo).
   - The full D3D12 debug message stream: only break-on-error was caught.
+
+**Graphics fixes (December 2026; remaining work step 4).** Four branches off
+`03081715`, merged on `fix-int`; eacp stays pinned at `43de65c4`.
+
+- **D3D12 #904 at startup (`fix-d3d12-904`, `9fb13d44`).** Cause: the engine
+  resized the window from inside `View::render`, where eacp's `GPUView` holds a
+  `GPU::Frame` on the back buffer. `GLimp_Init`'s `r_mode` size (1280x720 →
+  640x480) reached `GPUView::resizeStarted` through a synchronous `WM_SIZE`,
+  and `ResizeBuffers` replaced the back buffers under the open frame. Its
+  barriers named the stale resource and its RTV (rewritten by
+  `createBackBufferViews`) the new one, and when the two differed one list
+  wrote two swapchain buffers (#904; break-on-error exit 0xC000041D at 0.4 s,
+  right after "Common Initialization Complete"). Fix (`code/eacp/Host.cpp`,
+  `View.cpp`): while the view renders, `QEACP_Host_SetWindowSize`/
+  `SetFullscreen` are queued in order and made from `View::update`, with no
+  frame open; `GetWindowInfo` reports the requested full-screen state
+  meanwhile. Debug layer forced, break-on-error, gate default runs on
+  win-desktop: base 37/70 died, all #904; fixed 0/70, 0 D3D12 errors. Default
+  gate 800/800 identical on D3D12, Metal and Vulkan. `r_fullscreen 1` start
+  identical to windowed (its log line now names the pre-switch size). eacp
+  keeps the hazard (`Lib/eacp/GPU/View/GPUView-Windows.cpp`:
+  `updateSize`/`resizeSwapChain` not guarded by the `rendering` latch);
+  proposed patch: in `updateSize()` `if (rendering) { sizePending = true;
+  return; }`, and in `render()` after the FrameInFlight block `if
+  (std::exchange(sizePending, false)) { updateSize(); view.repaint(); }`. An
+  eacp issue to file; not done.
+- **DDS cubemaps and `exportCubemaps` (`fix-cubemaps`, `b359095e`).** No eacp
+  change: the pinned `43de65c4` has `Texture::updateSubresource`/
+  `readSubresource` with a slice. A DDS cube (RGBA8, as `exportCubemaps` writes
+  it) is uploaded face by face and level by level (`QEacpR_TextureUploadFace`),
+  into a cube made with its depth planes so the export's face binding does not
+  remake it empty; a DDS with fewer levels than the chain has the cube's chain
+  built after its last face (GL refuses the per-face `glGenerateMipmap`).
+  `QEacpR_ReadPixels` reads a bound cube face from its slice, texel row 0 first
+  (no flip). `gfxmeminfo` counts face uploads and reads. Round trip on q3dm7
+  (export, then the 14 files in a pk3): the 14 files are 128² × 6 RGBA8 and
+  non-zero; a `r_cubeMapping 1` capture with the DDS cubes is 800/800
+  identical to one with the cubes rendered at load on Metal, Vulkan and D3D12,
+  with 84 face uploads and no face draws; faces flipped on purpose differ on
+  every frame. Default gate identical; runtime cubes identical to
+  `p5fb-vk-eacp-cube1` and `p5fi-b-cube1`. 0 warnings; no Metal validation
+  messages. Left: compressed (BC) DDS cubes, partial mip chains, the Web.
+- **Parallax mapping (`fix-parallax`, `7bacffdf`, `8eaf3f58`).** lightall's
+  `USE_PARALLAXMAP`, `USE_RELIEFMAP` and `USE_PARALLAXMAP_SHADOWS` are variant
+  bits (`QEACP_LIGHTALL_PARALLAX`/`RELIEF`/`PARALLAXSHADOWS`,
+  0x20000-0x80000), set as `tr_glsl.c` defines them; `rayIntersectDisplaceMap`
+  and `lightRay` (`EacpShaderStages.h`) are the GLSL's, their fixed loops
+  unrolled with each `if` a select; the height is the normal map's alpha (no
+  new slot, G13); `r_parallaxMapOffset` is a uniform (`lightInfo.w`). The
+  pipeline key carries the bits in 56-58. Test content: `_nh` maps made from
+  the demo's gothic/base/organics textures (height the blurred luminance;
+  `make_nh.py`, `zz_parallax_nh.pk3`, not committed), by `--assets`; scene
+  `parallax` (q3dm7, two views by the portal). Against the GL reference (the
+  phase5f-int `ioquake3.exe`, `renderer_opengl2`), scene mean diff: D3D12
+  0.043 (mode 1) and 0.050 (mode 2), Vulkan 0.081/0.092, Metal 0.081/0.256;
+  mode 0 vs 1/2 is 3.08/2.91 on GL and eacp alike, 4.0-4.2 over the demo on
+  all three. Default gate identical; 0 warnings on all three and the Web.
+  Open: Vulkan mode 2 not hash-repeatable on linux's Asahi driver (316/800 on
+  a rerun, a few pixels per frame, mean 0.000): the relief search's implicit
+  LODs, not the mips (smallest-mip reads repeat), as upstream; Metal and D3D12
+  repeat. Not run on WebGPU (the page takes only the demo pak).
+  `SWIZZLE_NORMALMAP` not ported (never set).
+- **Vulkan validation at map load (`fix-small`, `2a9d9439`).**
+  `RE_EndRegistration` draws every image once through `RB_ShowImages`, as
+  upstream does, to make them resident. The depth images there are render
+  targets' depth planes nothing has drawn into yet, UNDEFINED on Vulkan:
+  VUID-vkCmdDraw-None-09600. `RB_ShowImages` now skips depth images
+  (`tr_backend.c`, `IsDepthInternalFormat`); their tiles stay clear at load and
+  under `r_showImages`. Linux with the Khronos layer (`~/vvl`, duplicate limit
+  1000): 0 messages on default and showcase and with `r_showImages 1` (10
+  before, the layer's cap). Default gate identical on all three.
+- **The demo's CD key screen (`fix-small`, `18fea341`).** q3_ui asks
+  `trap_VerifyCDKey` on every start, and standalone mode (the demo:
+  `com_basegame demoq3`, no baseq3 paks) never writes a `q3key`, so the menu
+  opened on PLEASE ENTER YOUR CD KEY: on the Web, and on the desktops too in a
+  fresh home (the feature check's "the demo normally skips it" was wrong; the
+  gate writes its own key). `UI_VERIFY_CDKEY` (`cl_ui.c`) accepts any key when
+  `com_standalone` is set, as a STANDALONE build does; with retail paks
+  nothing changes. `run.mjs --map none` looks at the first menu. Headless
+  Chrome: main menu, smoke at 60 fps with 0 WebGPU errors; macOS desktop demo
+  in a fresh home: main menu. Retail paks not tried.
+- **Pages actions on Node 24 (`fix-small`, `c75ab2e0`).** checkout v7,
+  setup-emsdk v16, cache v6, upload-pages-artifact v5 (upload-artifact v7
+  inside), deploy-pages v5, each `using: node24` at its latest release.
+  actionlint clean; the workflow's first run comes with the next push to
+  `main`.
+- **Integration (`fix-int`).** `main` + `fix-small`, `fix-d3d12-904`,
+  `fix-cubemaps`, `fix-parallax`, merged in that order with no conflicts
+  (cubemaps and parallax share `tr_rhi_eacp.c`/`.cpp` and
+  `tr_eacp_bridge.h` but not their lines: parallax takes the variant's bits
+  17-19 and the pipeline key's 56-58, cubemaps the face upload/readback and
+  two `gfxmeminfo` counters). Release, 0 warnings: macOS on `macbook`, the
+  Web (Homebrew emcc 7.0.5 there), linux (gcc), win (MSVC). Default gate
+  800/800 identical: Metal (`macbook`) to `p5fi-mac-eacp-def`, Vulkan (linux,
+  headless KWin) to `p5fb-vk-eacp-def`, D3D12 (win-desktop) to
+  `p5fi-eacp-def`. Cubemap round trip on Metal: 14 non-zero 128² × 6 RGBA8
+  files (84 face reads), the DDS capture (84 face uploads, no face draws)
+  800/800 identical to the rendered-at-load one, which is 800/800 identical
+  to `p5fi-mac-b-cube1`. Scene `parallax`: D3D12 modes 0/1/2/2+shadows and
+  Vulkan modes 0/1 identical to the branch's captures. On `macbook` the scene
+  does not repeat at all, with parallax off and with the pre-fix `95f7f46e`
+  build alike (the view moves by about a pixel between runs; `portal`
+  repeats), so Metal parallax stands on the branch's studio runs. Web,
+  headless Chrome on `macbook`: smoke at 60 fps with 0 WebGPU errors; `--map
+  none` shows the main menu.
+- **Open:** compressed (BC) DDS cubemaps, partial mip chains, cube faces on the
+  Web; Vulkan relief mode not hash-repeatable on Asahi; parallax on WebGPU;
+  the eacp `GPUView-Windows` resize hazard (issue to file, patch above); #820
+  `CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE` once per run on D3D12; the new
+  Pages action versions untried until the next push to `main`; the CD key
+  path with retail paks; the `parallax` scene not repeatable on `macbook`
+  (its view after `setviewpos`, not the renderer).
 
 ### Phase 6: removal
 
