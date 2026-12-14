@@ -181,6 +181,44 @@ depends on how many frames the map load drew, so runs differ (plan.md, G52).
   WAYLAND_DISPLAY=wayland-gate regression/gate.sh capture vk1
   ```
 
+## DDS
+
+`regression/dds/run.sh` (macOS, Linux) checks the DDS paths of the eacp
+backend: compressed DDS files (BC1/DXT1 and BC3/DXT5 here; BC1-BC7 are
+supported) and files whose mip chain is short, as cubemaps (`r_cubeMapping
+1`, `cubemaps/q3dm7/NNN.dds`) and as textures (`r_ext_compressed_textures 1`,
+`textures/**/*.dds` before the TGA/JPG). Each case is a gate capture of the
+demo with one pk3 of DDS files beside the demo pak.
+
+```sh
+DDS_PREFIX=dds-vk regression/dds/run.sh all     # export, make, capture, compare
+```
+
+- `export` renders q3dm7's 14 cubes at load and writes them with
+  `exportCubemaps` (RGBA8, 128² × 6, one level) into `~/Data/QuakeEACP-dds/src`
+  (`QEACP_DDS_WORK`).
+- `make` runs `make_dds.py`: from those cubes, and from the demo pak's 294
+  power-of-two textures (Pillow decodes them), one pk3 per variant in
+  `pk3/cube` and `pk3/tex`: RGBA8 with the full chain (`rgba-full`, a rounded
+  2x2 box filter), its first 3 levels (`rgba-p3`), a file naming every level
+  over 3 levels of data (`rgba-trunc`), BC1 and BC3 with the full chain, BC3
+  with 3 levels, BC1 with level 0 alone, and each of those blocks decoded into
+  RGBA8 the way the backend decodes them (`bc1dec-*`, `bc3dec-*`). The
+  encoder is a plain bounding-box one; the pk3s are id's data, never
+  committed.
+- `capture` captures each case (`DDS_PREFIX-cube-*`, `-tex-*`, every 10th
+  frame as a PNG), and the BC ones again with `r_eacpBlockCompression 0`
+  (`*-dec`: the blocks decoded on the CPU, what a device without BC formats
+  gets, such as WebGPU without `texture-compression-bc`).
+- `compare` checks the pairs that must be identical hash for hash (exit 1 if
+  one is not) and prints the perceptual summary of those that are only close;
+  the comparison files are in the work directory.
+
+On another box, copy the work directory's `pk3` there and run `capture` and
+`compare`. On Windows (`gate.ps1`), do what `run.sh`'s `cap` does: a data
+directory per case holding `demoq3\pak0.pk3` (a copy) and the case's pk3,
+named by `QEACP_DEMO_DATA`, and the same `--set`s.
+
 ## What is pinned
 
 - **Every run gets a fresh, throwaway `fs_homepath`** under
