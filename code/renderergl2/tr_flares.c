@@ -561,13 +561,7 @@ void RB_RenderFlares (void) {
 		return;
 	}
 
-	if ( r_flares->modified ) {
-		if ( RHI_GLESMajorVersion() >= 1 && !glRefConfig.readDepth ) {
-			ri.Printf( PRINT_WARNING, "OpenGL ES needs GL_NV_read_depth to read depth to determine if flares are visible\n" );
-			ri.Cvar_Set( "r_flares", "0" );
-		}
-		r_flares->modified = qfalse;
-	}
+	r_flares->modified = qfalse;
 
 	if(r_flareCoeff->modified)
 	{

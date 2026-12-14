@@ -347,42 +347,13 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 	//
 	// do overdraw measurement
 	//
+	// (the eacp frame target has no stencil plane: glConfig.stencilBits is 0)
 	if ( r_measureOverdraw->integer )
 	{
-		if ( RHI_GLESMajorVersion() >= 1 && !glRefConfig.readStencil )
-		{
-			ri.Printf( PRINT_WARNING, "OpenGL ES needs GL_NV_read_stencil to read stencil bits to measure overdraw\n" );
-			ri.Cvar_Set( "r_measureOverdraw", "0" );
-			r_measureOverdraw->modified = qfalse;
-		}
-		else if ( glConfig.stencilBits < 4 )
-		{
-			ri.Printf( PRINT_ALL, "Warning: not enough stencil bits to measure overdraw: %d\n", glConfig.stencilBits );
-			ri.Cvar_Set( "r_measureOverdraw", "0" );
-			r_measureOverdraw->modified = qfalse;
-		}
-		else if ( r_shadows->integer == 2 )
-		{
-			ri.Printf( PRINT_ALL, "Warning: stencil shadows and overdraw measurement are mutually exclusive\n" );
-			ri.Cvar_Set( "r_measureOverdraw", "0" );
-			r_measureOverdraw->modified = qfalse;
-		}
-		else
-		{
-			R_IssuePendingRenderCommands();
-			RHI_SetOverdrawStencil( qtrue );
-		}
-		r_measureOverdraw->modified = qfalse;
+		ri.Printf( PRINT_ALL, "Warning: not enough stencil bits to measure overdraw: %d\n", glConfig.stencilBits );
+		ri.Cvar_Set( "r_measureOverdraw", "0" );
 	}
-	else
-	{
-		// this is only reached if it was on and is now off
-		if ( r_measureOverdraw->modified ) {
-			R_IssuePendingRenderCommands();
-			RHI_SetOverdrawStencil( qfalse );
-		}
-		r_measureOverdraw->modified = qfalse;
-	}
+	r_measureOverdraw->modified = qfalse;
 
 	//
 	// texturemode stuff
@@ -403,16 +374,6 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 		R_SetColorMappings();
 	}
 
-	// check for errors
-	if ( !r_ignoreGLErrors->integer )
-	{
-		int	err;
-
-		R_IssuePendingRenderCommands();
-		if ((err = RHI_GetError()) != GL_NO_ERROR)
-			ri.Error(ERR_FATAL, "RE_BeginFrame() - glGetError() failed (0x%x)!", err);
-	}
-
 	if (glConfig.stereoEnabled) {
 		if( !(cmd = R_GetCommandBuffer(sizeof(*cmd))) )
 			return;
@@ -429,13 +390,6 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 	}
 	else
 	{
-		if (RHI_GLESMajorVersion() >= 1 && r_anaglyphMode->integer)
-		{
-			ri.Printf( PRINT_WARNING, "OpenGL ES does not support drawing to separate buffer for anaglyph mode\n" );
-			ri.Cvar_Set( "r_anaglyphMode", "0" );
-			r_anaglyphMode->modified = qfalse;
-		}
-
 		if(r_anaglyphMode->integer)
 		{
 			if(r_anaglyphMode->modified)
@@ -465,9 +419,8 @@ void RE_BeginFrame( stereoFrame_t stereoFrame ) {
 					FBO_Bind(NULL);
 				}
 
-				RHI_SetDrawBuffer(GL_FRONT);
+				// one window target: GL cleared its front and back buffers here
 				RHI_Clear(RHI_CLEAR_COLOR);
-				RHI_SetDrawBuffer(GL_BACK);
 				RHI_Clear(RHI_CLEAR_COLOR);
 
 				r_anaglyphMode->modified = qfalse;

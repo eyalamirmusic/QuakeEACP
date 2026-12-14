@@ -152,16 +152,10 @@ void GLSL_InitUniforms(shaderProgram_t *program)
 {
 	int i, size;
 
-	GLint *uniforms = program->uniforms;
 
 	size = 0;
 	for (i = 0; i < UNIFORM_COUNT; i++)
 	{
-		uniforms[i] = RHI_GetUniformLocation(program, uniformsInfo[i].name);
-
-		if (uniforms[i] == -1)
-			continue;
-		 
 		program->uniformBufferOffsets[i] = size;
 
 		switch(uniformsInfo[i].type)
@@ -200,17 +194,12 @@ void GLSL_InitUniforms(shaderProgram_t *program)
 
 void GLSL_FinishGPUShader(shaderProgram_t *program)
 {
-	RHI_ShowProgramUniforms(program);
-	GL_CheckErrors();
+	// nothing to link or validate: the eacp RHI resolves the program at draw time
 }
 
 void GLSL_SetUniformInt(shaderProgram_t *program, int uniformNum, GLint value)
 {
-	GLint *uniforms = program->uniforms;
 	GLint *compare = (GLint *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1)
-		return;
 
 	if (uniformsInfo[uniformNum].type != GLSL_INT)
 	{
@@ -224,17 +213,11 @@ void GLSL_SetUniformInt(shaderProgram_t *program, int uniformNum, GLint value)
 	}
 
 	*compare = value;
-
-	RHI_ProgramUniform1i(program, uniforms[uniformNum], value);
 }
 
 void GLSL_SetUniformFloat(shaderProgram_t *program, int uniformNum, GLfloat value)
 {
-	GLint *uniforms = program->uniforms;
 	GLfloat *compare = (GLfloat *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1)
-		return;
 
 	if (uniformsInfo[uniformNum].type != GLSL_FLOAT)
 	{
@@ -248,17 +231,11 @@ void GLSL_SetUniformFloat(shaderProgram_t *program, int uniformNum, GLfloat valu
 	}
 
 	*compare = value;
-	
-	RHI_ProgramUniform1f(program, uniforms[uniformNum], value);
 }
 
 void GLSL_SetUniformVec2(shaderProgram_t *program, int uniformNum, const vec2_t v)
 {
-	GLint *uniforms = program->uniforms;
 	vec_t *compare = (float *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1)
-		return;
 
 	if (uniformsInfo[uniformNum].type != GLSL_VEC2)
 	{
@@ -273,17 +250,11 @@ void GLSL_SetUniformVec2(shaderProgram_t *program, int uniformNum, const vec2_t 
 
 	compare[0] = v[0];
 	compare[1] = v[1];
-
-	RHI_ProgramUniform2f(program, uniforms[uniformNum], v[0], v[1]);
 }
 
 void GLSL_SetUniformVec3(shaderProgram_t *program, int uniformNum, const vec3_t v)
 {
-	GLint *uniforms = program->uniforms;
 	vec_t *compare = (float *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1)
-		return;
 
 	if (uniformsInfo[uniformNum].type != GLSL_VEC3)
 	{
@@ -297,17 +268,11 @@ void GLSL_SetUniformVec3(shaderProgram_t *program, int uniformNum, const vec3_t 
 	}
 
 	VectorCopy(v, compare);
-
-	RHI_ProgramUniform3f(program, uniforms[uniformNum], v[0], v[1], v[2]);
 }
 
 void GLSL_SetUniformVec4(shaderProgram_t *program, int uniformNum, const vec4_t v)
 {
-	GLint *uniforms = program->uniforms;
 	vec_t *compare = (float *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1)
-		return;
 
 	if (uniformsInfo[uniformNum].type != GLSL_VEC4)
 	{
@@ -321,17 +286,11 @@ void GLSL_SetUniformVec4(shaderProgram_t *program, int uniformNum, const vec4_t 
 	}
 
 	VectorCopy4(v, compare);
-
-	RHI_ProgramUniform4f(program, uniforms[uniformNum], v[0], v[1], v[2], v[3]);
 }
 
 void GLSL_SetUniformFloat5(shaderProgram_t *program, int uniformNum, const vec5_t v)
 {
-	GLint *uniforms = program->uniforms;
 	vec_t *compare = (float *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1)
-		return;
 
 	if (uniformsInfo[uniformNum].type != GLSL_FLOAT5)
 	{
@@ -345,17 +304,11 @@ void GLSL_SetUniformFloat5(shaderProgram_t *program, int uniformNum, const vec5_
 	}
 
 	VectorCopy5(v, compare);
-
-	RHI_ProgramUniform1fv(program, uniforms[uniformNum], 5, v);
 }
 
 void GLSL_SetUniformMat4(shaderProgram_t *program, int uniformNum, const mat4_t matrix)
 {
-	GLint *uniforms = program->uniforms;
 	vec_t *compare = (float *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1)
-		return;
 
 	if (uniformsInfo[uniformNum].type != GLSL_MAT16)
 	{
@@ -369,18 +322,11 @@ void GLSL_SetUniformMat4(shaderProgram_t *program, int uniformNum, const mat4_t 
 	}
 
 	Mat4Copy(matrix, compare);
-
-	RHI_ProgramUniformMatrix4fv(program, uniforms[uniformNum], 1, matrix);
 }
 
 void GLSL_SetUniformMat4BoneMatrix(shaderProgram_t *program, int uniformNum, /*const*/ mat4_t *matrix, int numMatricies)
 {
-	GLint *uniforms = program->uniforms;
 	vec_t *compare = (float *)(program->uniformBuffer + program->uniformBufferOffsets[uniformNum]);
-
-	if (uniforms[uniformNum] == -1) {
-		return;
-	}
 
 	if (uniformsInfo[uniformNum].type != GLSL_MAT16_BONEMATRIX)
 	{
@@ -401,8 +347,6 @@ void GLSL_SetUniformMat4BoneMatrix(shaderProgram_t *program, int uniformNum, /*c
 	}
 
 	Com_Memcpy(compare, matrix, numMatricies * sizeof(mat4_t));
-
-	RHI_ProgramUniformMatrix4fv(program, uniforms[uniformNum], numMatricies, &matrix[0][0]);
 }
 
 void GLSL_DeleteGPUShader(shaderProgram_t *program)
@@ -881,11 +825,6 @@ void GLSL_InitGPUShaders(void)
 		attribs = ATTR_POSITION | ATTR_TEXCOORD;
 		extradefines[0] = '\0';
 
-		if (RHI_GLESMajorVersion() < 3 && glRefConfig.shadowSamplers)
-		{
-			Q_strcat(extradefines, 1024, "#extension GL_EXT_shadow_samplers : enable\n");
-		}
-
 		if (r_shadowFilter->integer >= 1)
 			Q_strcat(extradefines, 1024, "#define USE_SHADOW_FILTER\n");
 
@@ -935,11 +874,6 @@ void GLSL_InitGPUShaders(void)
 		attribs = ATTR_POSITION | ATTR_TEXCOORD;
 		extradefines[0] = '\0';
 
-		if (RHI_GLESMajorVersion() < 3 && glRefConfig.standardDerivatives)
-		{
-			Q_strcat(extradefines, 1024, "#extension GL_OES_standard_derivatives : enable\n");
-		}
-
 		if (!GLSL_InitGPUShader(&tr.ssaoShader, "ssao", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load ssao shader!");
@@ -958,11 +892,6 @@ void GLSL_InitGPUShaders(void)
 		{
 			attribs = ATTR_POSITION | ATTR_TEXCOORD;
 			extradefines[0] = '\0';
-
-			if (RHI_GLESMajorVersion() < 3 && glRefConfig.standardDerivatives)
-			{
-				Q_strcat(extradefines, 1024, "#extension GL_OES_standard_derivatives : enable\n");
-			}
 
 			if (i & 1)
 				Q_strcat(extradefines, 1024, "#define USE_VERTICAL_BLUR\n");
@@ -1020,9 +949,6 @@ void GLSL_ShutdownGPUShaders(void)
 	int i;
 
 	ri.Printf(PRINT_ALL, "------- GLSL_ShutdownGPUShaders -------\n");
-
-	for (i = 0; i < ATTR_INDEX_COUNT && i < glRefConfig.maxVertexAttribs; i++)
-		RHI_EnableVertexAttrib(i, qfalse);
 
 	RHI_BindNullProgram();
 

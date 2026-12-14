@@ -23,10 +23,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ** tr_rhi.h -- the render hardware interface of renderergl2.
 **
 ** Every GPU call made by renderergl2 goes through the functions below.
-** The GL implementation is tr_rhi_gl.c (state, frame, textures, geometry,
-** targets, readback, init), tr_glsl_gl.c (programs and uniforms),
-** tr_rhi_gl_dsa.c (the EXT_direct_state_access emulation and the bind
-** caches) and tr_extensions.c (extension loading into glRefConfig).
+** The implementation is the eacp one, renderergl2/eacp/tr_rhi_eacp.c and
+** its C++ half (the GL one was removed with the SDL build).
 **
 ** The interface is modelled on what gl2 does, not on a generic RHI:
 **
@@ -42,9 +40,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 **   pipeline objects records these into a pipeline key and resolves the
 **   key at the next draw (plan.md section 4).
 ** - Uniforms keep their CPU-side cache in shaderProgram_t.uniformBuffer;
-**   GLSL_SetUniform* update the cache and then call RHI_ProgramUniform*,
-**   which in GL flush immediately and in a pipeline backend are no-ops,
-**   the cache being copied out at draw time.
+**   GLSL_SetUniform* update the cache, which is copied out at draw time.
 ** - Render targets are bound with RHI_BindFramebuffer and cleared with
 **   RHI_Clear where gl2 does it; a pass-based backend opens a pass on bind
 **   and turns a clear right after it into the pass's load op.
@@ -71,21 +67,10 @@ the rest of the renderer reads capabilities only from there.
 // after GLimp_Init: load extensions, fill glRefConfig and the driver limits
 void		RHI_InitCapabilities( void );
 
-// major version of the OpenGL ES context, 0 on desktop GL
-int			RHI_GLESMajorVersion( void );
-
 // put the device into the state the backend caches assume
 void		RHI_SetDefaultState( void );
 
-// 0 if no error is pending, otherwise the backend's error code
-int			RHI_GetError( void );
-
-// report a pending error (GL_CheckErrors)
-void		RHI_CheckErrors( char *file, int line );
-
-// gfxinfo / gfxmeminfo helpers
-void		RHI_PrintExtensions( void );
-qboolean	RHI_HasCompiledVertexArrays( void );
+// gfxmeminfo
 void		RHI_PrintMemInfo( void );
 
 /*
@@ -104,11 +89,6 @@ void		RHI_SetClearColor( float r, float g, float b, float a );
 void		RHI_Clear( int clearBits );		// RHI_CLEAR_*
 void		RHI_SetViewport( int x, int y, int width, int height );
 void		RHI_SetScissor( int x, int y, int width, int height );
-
-// select the default framebuffer's draw buffer; buffer is a GL buffer
-// name (GL_BACK, GL_FRONT, GL_BACK_LEFT, GL_BACK_RIGHT), as stored in
-// drawBufferCommand_t
-void		RHI_SetDrawBuffer( int buffer );
 
 // block until the GPU is idle (r_finish, cinematics, RB_ShowImages)
 void		RHI_Finish( void );
@@ -134,9 +114,6 @@ void		RHI_SetPolygonOffset( qboolean enable );
 void		RHI_SetColorMask( qboolean r, qboolean g, qboolean b, qboolean a );
 void		RHI_SetDepthRange( double zNear, double zFar );
 void		RHI_SetDepthClamp( qboolean enable );
-
-// r_measureOverdraw: stencil test that counts fragments
-void		RHI_SetOverdrawStencil( qboolean enable );
 
 /*
 ====================================================================
@@ -167,9 +144,6 @@ void		RHI_CopyFramebufferToTexture( GLuint texture, GLenum target, int level,
 // sampler state
 void		RHI_SetTextureFilter( GLuint texture, GLenum target, int minFilter, int magFilter );
 void		RHI_SetTextureWrap( GLuint texture, GLenum target, int wrapMode );		// s and t
-void		RHI_SetTextureWrapR( GLuint texture, GLenum target, int wrapMode );		// r (cube maps)
-void		RHI_SetTextureAnisotropy( GLuint texture, GLenum target, int anisotropy );
-void		RHI_SetTextureCompare( GLuint texture, GLenum target );		// shadow sampler, LEQUAL
 
 // bind a texture to a TB_* slot; returns 1 if the binding changed
 int			RHI_BindTexture( int tmu, GLenum target, GLuint texture );
@@ -205,7 +179,6 @@ void		RHI_SetVertexLayout( vao_t *vao );
 // point one attribute at the bound vertex buffer, offset by extraOffset
 // bytes (vertex animation frames)
 void		RHI_SetVertexAttrib( int attribIndex, const vaoAttrib_t *vAtb, int extraOffset );
-void		RHI_EnableVertexAttrib( int attribIndex, qboolean enable );
 
 void		RHI_BindBuffer( int type, GLuint buffer );				// RHI_BUFFER_*
 void		RHI_OrphanBuffer( int type, int size );					// discard contents
@@ -217,30 +190,22 @@ void		RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize );
 /*
 ====================================================================
 
-PROGRAMS AND UNIFORMS (tr_glsl_gl.c)
+PROGRAMS
+
+A program is a slot the backend resolves at draw time (the eacp RHI picks
+its EDSL shader by the shaderProgram_t's address); uniforms live in the
+shaderProgram_t's CPU cache (GLSL_SetUniform*), which the backend reads then.
 
 ====================================================================
 */
 
-// compile and link program from vertex/fragment source (fpCode may be
-// NULL); program->name must be set. Returns 0 on failure.
+// register program (program->name must be set). Returns 0 on failure.
 int			RHI_CreateProgram( shaderProgram_t *program, int attribs );
 void		RHI_DeleteProgram( shaderProgram_t *program );
-int			RHI_GetUniformLocation( shaderProgram_t *program, const char *name );
-void		RHI_ShowProgramUniforms( shaderProgram_t *program );
 
 // make program current; returns 1 if the binding changed
 int			RHI_BindProgram( GLuint program );
 void		RHI_BindNullProgram( void );
-
-// flush one uniform from the CPU cache; location is program->uniforms[n]
-void		RHI_ProgramUniform1i( shaderProgram_t *program, int location, int value );
-void		RHI_ProgramUniform1f( shaderProgram_t *program, int location, float value );
-void		RHI_ProgramUniform2f( shaderProgram_t *program, int location, float v0, float v1 );
-void		RHI_ProgramUniform3f( shaderProgram_t *program, int location, float v0, float v1, float v2 );
-void		RHI_ProgramUniform4f( shaderProgram_t *program, int location, float v0, float v1, float v2, float v3 );
-void		RHI_ProgramUniform1fv( shaderProgram_t *program, int location, int count, const float *v );
-void		RHI_ProgramUniformMatrix4fv( shaderProgram_t *program, int location, int count, const float *m );
 
 /*
 ====================================================================
@@ -275,19 +240,17 @@ int			RHI_GetMaxSamples( void );
 
 READBACK AND QUERIES
 
-Rows come back bottom-up, padded to RHI_GetPackAlignment().
+Rows come back bottom-up and tightly packed.
 
 ====================================================================
 */
 
-int			RHI_GetPackAlignment( void );
 void		RHI_ReadPixels( int x, int y, int width, int height, GLenum format, GLenum type, void *data );
 
 void		RHI_CreateQueries( int count, GLuint *queries );
 void		RHI_DeleteQueries( int count, GLuint *queries );
 void		RHI_BeginOcclusionQuery( GLuint query );
 void		RHI_EndOcclusionQuery( void );
-qboolean	RHI_QueryResultAvailable( GLuint query );
 GLuint		RHI_GetQueryResult( GLuint query );
 
 // The flares' visibility test, all of one view's at once: whether the depth

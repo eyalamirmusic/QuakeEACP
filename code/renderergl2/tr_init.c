@@ -266,15 +266,6 @@ static void InitOpenGL( void )
 	GL_SetDefaultState();
 }
 
-/*
-==================
-GL_CheckErrors
-==================
-*/
-void GL_CheckErrs( char *file, int line ) {
-	RHI_CheckErrors( file, line );
-}
-
 
 /*
 ** R_GetModeInfo
@@ -386,42 +377,17 @@ Return value must be freed with ri.Hunk_FreeTempMemory()
 byte *RB_ReadPixels(int x, int y, int width, int height, size_t *offset, int *padlen)
 {
 	byte *buffer, *bufstart;
-	int padwidth, linelen, bytesPerPixel;
-	int yin, xin, xout;
-	GLint packAlign, format;
+	int padwidth, linelen;
+	const int packAlign = 1;	// RHI_ReadPixels returns tightly packed rows
 
-	// OpenGL ES is only required to support reading GL_RGBA
-	if (RHI_GLESMajorVersion() >= 1) {
-		format = GL_RGBA;
-		bytesPerPixel = 4;
-	} else {
-		format = GL_RGB;
-		bytesPerPixel = 3;
-	}
-
-	packAlign = RHI_GetPackAlignment();
-
-	linelen = width * bytesPerPixel;
+	linelen = width * 3;
 	padwidth = PAD(linelen, packAlign);
 
 	// Allocate a few more bytes so that we can choose an alignment we like
 	buffer = ri.Hunk_AllocateTempMemory(padwidth * height + *offset + packAlign - 1);
 
 	bufstart = PADP((intptr_t) buffer + *offset, packAlign);
-	RHI_ReadPixels(x, y, width, height, format, GL_UNSIGNED_BYTE, bufstart);
-
-	linelen = width * 3;
-
-	// Convert RGBA to RGB, in place, line by line
-	if (format == GL_RGBA) {
-		for (yin = 0; yin < height; yin++) {
-			for (xin = 0, xout = 0; xout < linelen; xin += 4, xout += 3) {
-				bufstart[yin*padwidth + xout + 0] = bufstart[yin*padwidth + xin + 0];
-				bufstart[yin*padwidth + xout + 1] = bufstart[yin*padwidth + xin + 1];
-				bufstart[yin*padwidth + xout + 2] = bufstart[yin*padwidth + xin + 2];
-			}
-		}
-	}
+	RHI_ReadPixels(x, y, width, height, GL_RGB, GL_UNSIGNED_BYTE, bufstart);
 
 	*offset = bufstart - buffer;
 	*padlen = padwidth - linelen;
@@ -834,29 +800,17 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 {
 	const videoFrameCommand_t	*cmd;
 	byte				*cBuf;
-	size_t				memcount, bytesPerPixel, linelen, avilinelen;
+	size_t				memcount, linelen, avilinelen;
 	int				padwidth, avipadwidth, padlen, avipadlen;
-	int				yin, xin, xout;
-	GLint packAlign, format;
+	const int packAlign = 1;	// RHI_ReadPixels returns tightly packed rows
 
 	// finish any 2D drawing if needed
 	if(tess.numIndexes)
 		RB_EndSurface();
 
 	cmd = (const videoFrameCommand_t *)data;
-	
-	// OpenGL ES is only required to support reading GL_RGBA
-	if (RHI_GLESMajorVersion() >= 1) {
-		format = GL_RGBA;
-		bytesPerPixel = 4;
-	} else {
-		format = GL_RGB;
-		bytesPerPixel = 3;
-	}
 
-	packAlign = RHI_GetPackAlignment();
-
-	linelen = cmd->width * bytesPerPixel;
+	linelen = cmd->width * 3;
 
 	// Alignment stuff for glReadPixels
 	padwidth = PAD(linelen, packAlign);
@@ -870,7 +824,7 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 
 	cBuf = PADP(cmd->captureBuffer, packAlign);
 		
-	RHI_ReadPixels(0, 0, cmd->width, cmd->height, format,
+	RHI_ReadPixels(0, 0, cmd->width, cmd->height, GL_RGB,
 		GL_UNSIGNED_BYTE, cBuf);
 
 	memcount = padwidth * cmd->height;
@@ -881,20 +835,6 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 
 	if(cmd->motionJpeg)
 	{
-		// Convert RGBA to RGB, in place, line by line
-		if (format == GL_RGBA) {
-			linelen = cmd->width * 3;
-			padlen = padwidth - linelen;
-
-			for (yin = 0; yin < cmd->height; yin++) {
-				for (xin = 0, xout = 0; xout < linelen; xin += 4, xout += 3) {
-					cBuf[yin*padwidth + xout + 0] = cBuf[yin*padwidth + xin + 0];
-					cBuf[yin*padwidth + xout + 1] = cBuf[yin*padwidth + xin + 1];
-					cBuf[yin*padwidth + xout + 2] = cBuf[yin*padwidth + xin + 2];
-				}
-			}
-		}
-
 		memcount = RE_SaveJPGToBuffer(cmd->encodeBuffer, avilinelen * cmd->height,
 			r_aviMotionJpegQuality->integer,
 			cmd->width, cmd->height, cBuf, padlen);
@@ -918,7 +858,7 @@ const void *RB_TakeVideoFrameCmd( const void *data )
 				*destptr++ = srcptr[2];
 				*destptr++ = srcptr[1];
 				*destptr++ = srcptr[0];
-				srcptr += bytesPerPixel;
+				srcptr += 3;
 			}
 			
 			Com_Memset(destptr, '\0', avipadlen);
@@ -986,9 +926,6 @@ void GfxInfo_f( void )
 	ri.Printf( PRINT_ALL, "\nGL_VENDOR: %s\n", glConfig.vendor_string );
 	ri.Printf( PRINT_ALL, "GL_RENDERER: %s\n", glConfig.renderer_string );
 	ri.Printf( PRINT_ALL, "GL_VERSION: %s\n", glConfig.version_string );
-	ri.Printf( PRINT_ALL, "GL_EXTENSIONS: " );
-	RHI_PrintExtensions();
-	ri.Printf( PRINT_ALL, "\n" );
 	ri.Printf( PRINT_ALL, "GL_MAX_TEXTURE_SIZE: %d\n", glConfig.maxTextureSize );
 	ri.Printf( PRINT_ALL, "GL_MAX_TEXTURE_IMAGE_UNITS: %d\n", glConfig.numTextureUnits );
 	ri.Printf( PRINT_ALL, "\nPIXELFORMAT: color(%d-bits) Z(%d-bit) stencil(%d-bits)\n", glConfig.colorBits, glConfig.depthBits, glConfig.stencilBits );
@@ -1013,7 +950,6 @@ void GfxInfo_f( void )
 	ri.Printf( PRINT_ALL, "texturemode: %s\n", r_textureMode->string );
 	ri.Printf( PRINT_ALL, "picmip: %d\n", r_picmip->integer );
 	ri.Printf( PRINT_ALL, "texture bits: %d\n", r_texturebits->integer );
-	ri.Printf( PRINT_ALL, "compiled vertex arrays: %s\n", enablestrings[RHI_HasCompiledVertexArrays() != 0 ] );
 	ri.Printf( PRINT_ALL, "texenv add: %s\n", enablestrings[glConfig.textureEnvAddAvailable != 0] );
 	ri.Printf( PRINT_ALL, "compressed textures: %s\n", enablestrings[glConfig.textureCompression!=TC_NONE] );
 	if ( r_vertexLight->integer || glConfig.hardwareType == GLHW_PERMEDIA2 )
@@ -1306,8 +1242,7 @@ void R_ShutDownQueries(void)
 R_Init
 ===============
 */
-void R_Init( void ) {	
-	int	err;
+void R_Init( void ) {
 	int i;
 	byte *ptr;
 
@@ -1395,11 +1330,6 @@ void R_Init( void ) {
 	R_InitFreeType();
 
 	R_InitQueries();
-
-
-	err = RHI_GetError();
-	if ( err != GL_NO_ERROR )
-		ri.Printf (PRINT_ALL, "glGetError() = 0x%x\n", err);
 
 	// print info
 	GfxInfo_f();

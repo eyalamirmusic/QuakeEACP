@@ -114,8 +114,6 @@ vao_t *R_CreateVao(const char *name, byte *vertexes, int vertexesSize, byte *ind
 
 	glState.currentVao = vao;
 
-	GL_CheckErrors();
-
 	return vao;
 }
 
@@ -254,8 +252,6 @@ vao_t *R_CreateVao2(const char *name, int numVertexes, srfVert_t *verts, int num
 
 	glState.currentVao = vao;
 
-	GL_CheckErrors();
-
 	ri.Hunk_FreeTempMemory(data);
 
 	return vao;
@@ -308,8 +304,6 @@ void R_BindNullVao(void)
 		RHI_BindNullVao();
 		glState.currentVao = NULL;
 	}
-
-	GL_CheckErrors();
 }
 
 
@@ -403,8 +397,6 @@ void R_InitVaos(void)
 	R_BindNullVao();
 
 	VaoCache_Init();
-
-	GL_CheckErrors();
 }
 
 /*
@@ -522,19 +514,11 @@ void RB_UpdateTessVao(unsigned int attribBits)
 				if (!glRefConfig.vertexArrayObject)
 					RHI_SetVertexAttrib(attribIndex, vAtb, 0);
 
-				if (!(glState.vertexAttribsEnabled & attribBit))
-				{
-					RHI_EnableVertexAttrib(attribIndex, qtrue);
-					glState.vertexAttribsEnabled |= attribBit;
-				}
+				glState.vertexAttribsEnabled |= attribBit;
 			}
 			else
 			{
-				if ((glState.vertexAttribsEnabled & attribBit))
-				{
-					RHI_EnableVertexAttrib(attribIndex, qfalse);
-					glState.vertexAttribsEnabled &= ~attribBit;
-				}
+				glState.vertexAttribsEnabled &= ~attribBit;
 			}
 		}
 

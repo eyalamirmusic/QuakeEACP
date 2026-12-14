@@ -706,13 +706,10 @@ typedef struct shaderProgram_s
 {
 	char            name[MAX_QPATH];
 
-	GLuint          program;
-	GLuint          vertexShader;
-	GLuint          fragmentShader;
+	GLuint          program;	// the eacp RHI's program slot
 	uint32_t        attribs;	// vertex array attributes
 
-	// uniform parameters
-	GLint uniforms[UNIFORM_COUNT];
+	// the uniform cache, which the eacp RHI copies out at draw time
 	short uniformBufferOffsets[UNIFORM_COUNT]; // max 32767/64=511 uniforms
 	char  *uniformBuffer;
 } shaderProgram_t;
@@ -1917,8 +1914,6 @@ void R_RotateForEntity( const trRefEntity_t *ent, const viewParms_t *viewParms, 
 void	GL_BindToTMU( image_t *image, int tmu );
 void	GL_SetDefaultState (void);
 void	GL_TextureMode( const char *string );
-void	GL_CheckErrs( char *file, int line );
-#define GL_CheckErrors(...) GL_CheckErrs(__FILE__, __LINE__)
 void	GL_State( unsigned long stateVector );
 void    GL_SetProjectionMatrix(mat4_t matrix);
 void    GL_SetModelviewMatrix(mat4_t matrix);
@@ -2512,7 +2507,6 @@ size_t RE_SaveJPGToBuffer(byte *buffer, size_t bufSize, int quality,
 void RE_TakeVideoFrame( int width, int height,
 		byte *captureBuffer, byte *encodeBuffer, qboolean motionJpeg );
 
-void R_ConvertTextureFormat( const byte *in, int width, int height, GLenum format, GLenum type, byte *out );
 
 #include "tr_rhi.h"
 

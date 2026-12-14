@@ -1453,106 +1453,6 @@ byte	mipBlendColors[16][4] = {
 	{0,0,255,128},
 };
 
-/*
-==================
-R_ConvertTextureFormat
-
-Convert RGBA unsigned byte to specified format and type
-==================
-*/
-#define ROW_PADDING( width, bpp, alignment ) PAD( (width) * (bpp), (alignment) ) - (width) * (bpp)
-void R_ConvertTextureFormat( const byte *in, int width, int height, GLenum format, GLenum type, byte *out )
-{
-	int x, y, rowPadding;
-	int unpackAlign = 4; // matches GL_UNPACK_ALIGNMENT default
-
-	if ( format == GL_RGB && type == GL_UNSIGNED_BYTE )
-	{
-		rowPadding = ROW_PADDING( width, 3, unpackAlign );
-
-		for ( y = 0; y < height; y++ )
-		{
-			for ( x = 0; x < width; x++ )
-			{
-				*out++ = *in++;
-				*out++ = *in++;
-				*out++ = *in++;
-				in++;
-			}
-
-			out += rowPadding;
-		}
-	}
-	else if ( format == GL_LUMINANCE && type == GL_UNSIGNED_BYTE )
-	{
-		rowPadding = ROW_PADDING( width, 1, unpackAlign );
-
-		for ( y = 0; y < height; y++ )
-		{
-			for ( x = 0; x < width; x++ )
-			{
-				*out++ = *in++; // red
-				in += 3;
-			}
-
-			out += rowPadding;
-		}
-	}
-	else if ( format == GL_LUMINANCE_ALPHA && type == GL_UNSIGNED_BYTE )
-	{
-		rowPadding = ROW_PADDING( width, 2, unpackAlign );
-
-		for ( y = 0; y < height; y++ )
-		{
-			for ( x = 0; x < width; x++ )
-			{
-				*out++ = *in++; // red
-				in += 2;
-				*out++ = *in++; // alpha
-			}
-
-			out += rowPadding;
-		}
-	}
-	else if ( format == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5 )
-	{
-		rowPadding = ROW_PADDING( width, 2, unpackAlign );
-
-		for ( y = 0; y < height; y++ )
-		{
-			for ( x = 0; x < width; x++, in += 4, out += 2 )
-			{
-				*((unsigned short*)out) = ( (unsigned short)( in[0] >> 3 ) << 11 )
-					    | ( (unsigned short)( in[1] >> 2 ) << 5 )
-					    | ( (unsigned short)( in[2] >> 3 ) << 0 );
-			}
-
-			out += rowPadding;
-		}
-	}
-	else if ( format == GL_RGBA && type == GL_UNSIGNED_SHORT_4_4_4_4 )
-	{
-		rowPadding = ROW_PADDING( width, 2, unpackAlign );
-
-		for ( y = 0; y < height; y++ )
-		{
-			for ( x = 0; x < width; x++, in += 4, out += 2 )
-			{
-				*((unsigned short*)out) = ( (unsigned short)( in[0] >> 4 ) << 12 )
-					    | ( (unsigned short)( in[1] >> 4 ) << 8 )
-					    | ( (unsigned short)( in[2] >> 4 ) << 4 )
-					    | ( (unsigned short)( in[3] >> 4 ) << 0 );
-			}
-
-			out += rowPadding;
-		}
-	}
-	else
-	{
-		ri.Error( ERR_DROP, "Unable to convert RGBA image to OpenGL format 0x%X and type 0x%X", format, type );
-	}
-}
-
 static void RawImage_SwizzleRA( byte *data, int width, int height )
 {
 	int i;
@@ -2027,12 +1927,6 @@ static void RawImage_UploadTexture(GLuint texture, byte *data, int x, int y, int
 	qboolean mipmap = !!(flags & IMGFLAG_MIPMAP);
 	int size, miplevel;
 	qboolean lastMip = qfalse;
-	byte *formatBuffer = NULL;
-
-	if (RHI_GLESMajorVersion() && rgba8 && (dataFormat != GL_RGBA || dataType != GL_UNSIGNED_BYTE))
-	{
-		formatBuffer = ri.Hunk_AllocateTempMemory(4 * width * height);
-	}
 
 	miplevel = 0;
 	do
@@ -2051,11 +1945,6 @@ static void RawImage_UploadTexture(GLuint texture, byte *data, int x, int y, int
 
 			if (rgba8 && rgtc)
 				RawImage_UploadToRgtc2Texture(texture, miplevel, x, y, width, height, data);
-			else if (formatBuffer)
-			{
-				R_ConvertTextureFormat(data, width, height, dataFormat, dataType, formatBuffer);
-				RHI_TextureSubImage2D(texture, target, miplevel, x, y, width, height, dataFormat, dataType, formatBuffer);
-			}
 			else
 				RHI_TextureSubImage2D(texture, target, miplevel, x, y, width, height, dataFormat, dataType, data);
 		}
@@ -2089,9 +1978,6 @@ static void RawImage_UploadTexture(GLuint texture, byte *data, int x, int y, int
 		}
 	}
 	while (!lastMip);
-
-	if (formatBuffer != NULL)
-		ri.Hunk_FreeTempMemory(formatBuffer);
 }
 
 
@@ -2147,8 +2033,6 @@ static void Upload32(byte *data, int x, int y, int width, int height, GLenum pic
 	{
 		RawImage_UploadTexture(image->texnum, data, x, y, width, height, GL_TEXTURE_2D, picFormat, dataFormat, dataType, numMips, internalFormat, type, flags, qfalse);
 	}
-
-	GL_CheckErrors();
 }
 
 
@@ -2205,50 +2089,6 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 
 	dataFormat = PixelDataFormatFromInternalFormat(internalFormat);
 	dataType = picFormat == GL_RGBA16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
-
-	// Convert image data format for OpenGL ES, data is converted for each mip level
-	if (RHI_GLESMajorVersion())
-	{
-		switch (internalFormat)
-		{
-			case GL_LUMINANCE:
-			case GL_LUMINANCE8:
-				internalFormat = GL_LUMINANCE;
-				dataFormat = GL_LUMINANCE;
-				dataType = GL_UNSIGNED_BYTE;
-				break;
-			case GL_LUMINANCE_ALPHA:
-			case GL_LUMINANCE8_ALPHA8:
-				internalFormat = GL_LUMINANCE_ALPHA;
-				dataFormat = GL_LUMINANCE_ALPHA;
-				dataType = GL_UNSIGNED_BYTE;
-				break;
-			case GL_RGB:
-			case GL_RGB8:
-				internalFormat = GL_RGB;
-				dataFormat = GL_RGB;
-				dataType = GL_UNSIGNED_BYTE;
-				break;
-			case GL_RGB5:
-				internalFormat = GL_RGB;
-				dataFormat = GL_RGB;
-				dataType = GL_UNSIGNED_SHORT_5_6_5;
-				break;
-			case GL_RGBA:
-			case GL_RGBA8:
-				internalFormat = GL_RGBA;
-				dataFormat = GL_RGBA;
-				dataType = GL_UNSIGNED_BYTE;
-				break;
-			case GL_RGBA4:
-				internalFormat = GL_RGBA;
-				dataFormat = GL_RGBA;
-				dataType = GL_UNSIGNED_SHORT_4_4_4_4;
-				break;
-			default:
-				ri.Error( ERR_DROP, "Missing OpenGL ES support for image '%s' with internal format 0x%X\n", name, internalFormat );
-		}
-	}
 
 	image->internalFormat = internalFormat;
 
@@ -2308,13 +2148,6 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 	// Set all necessary texture parameters.
 	RHI_SetTextureWrap(image->texnum, textureTarget, glWrapClampMode);
 
-	if (cubemap)
-		RHI_SetTextureWrapR(image->texnum, textureTarget, glWrapClampMode);
-
-	if (textureFilterAnisotropic && !cubemap)
-		RHI_SetTextureAnisotropy(image->texnum, textureTarget,
-			mipmap ? (GLint)Com_Clamp(1, maxAnisotropy, r_ext_max_anisotropy->integer) : 1);
-
 	switch(internalFormat)
 	{
 		case GL_DEPTH_COMPONENT:
@@ -2327,8 +2160,6 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 			RHI_SetTextureFilter(image->texnum, textureTarget, mipmap ? gl_filter_min : GL_LINEAR, mipmap ? gl_filter_max : GL_LINEAR);
 			break;
 	}
-
-	GL_CheckErrors();
 
 	hash = generateHashValue(name);
 	image->next = hashTable[hash];
@@ -2922,7 +2753,6 @@ void R_CreateBuiltinImages( void ) {
 		for( x = 0; x < MAX_DRAWN_PSHADOWS; x++)
 		{
 			tr.pshadowMaps[x] = R_CreateImage(va("*shadowmap%i", x), NULL, PSHADOW_MAP_SIZE, PSHADOW_MAP_SIZE, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_DEPTH_COMPONENT24);
-			//RHI_SetTextureCompare(tr.pshadowMaps[x]->texnum, GL_TEXTURE_2D);
 		}
 
 		if (r_sunlightMode->integer)
@@ -2930,7 +2760,6 @@ void R_CreateBuiltinImages( void ) {
 			for ( x = 0; x < 4; x++)
 			{
 				tr.sunShadowDepthImage[x] = R_CreateImage(va("*sunshadowdepth%i", x), NULL, r_shadowMapSize->integer, r_shadowMapSize->integer, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_DEPTH_COMPONENT24);
-				RHI_SetTextureCompare(tr.sunShadowDepthImage[x]->texnum, GL_TEXTURE_2D);
 			}
 
 			tr.screenShadowImage = R_CreateImage("*screenShadow", NULL, width, height, IMGTYPE_COLORALPHA, IMGFLAG_NO_COMPRESSION | IMGFLAG_CLAMPTOEDGE, GL_RGBA8);

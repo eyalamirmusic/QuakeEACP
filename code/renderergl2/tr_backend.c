@@ -549,7 +549,6 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, const byte *
 }
 
 void RE_UploadCinematic (int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty) {
-	byte *buffer;
 	GLuint texture;
 
 	if (!tr.scratchImage[client])
@@ -565,16 +564,7 @@ void RE_UploadCinematic (int w, int h, int cols, int rows, const byte *data, int
 		tr.scratchImage[client]->width = tr.scratchImage[client]->uploadWidth = cols;
 		tr.scratchImage[client]->height = tr.scratchImage[client]->uploadHeight = rows;
 
-		if ( RHI_GLESMajorVersion() >= 1 ) {
-			buffer = ri.Hunk_AllocateTempMemory( 3 * cols * rows );
-
-			R_ConvertTextureFormat( data, cols, rows, GL_RGB, GL_UNSIGNED_BYTE, buffer );
-			RHI_TextureImage2D(texture, GL_TEXTURE_2D, 0, GL_RGB, cols, rows, GL_RGB, GL_UNSIGNED_BYTE, buffer);
-
-			ri.Hunk_FreeTempMemory( buffer );
-		} else {
-			RHI_TextureImage2D(texture, GL_TEXTURE_2D, 0, GL_RGB8, cols, rows, GL_RGBA, GL_UNSIGNED_BYTE, data);
-		}
+		RHI_TextureImage2D(texture, GL_TEXTURE_2D, 0, GL_RGB8, cols, rows, GL_RGBA, GL_UNSIGNED_BYTE, data);
 
 		RHI_SetTextureFilter(texture, GL_TEXTURE_2D, GL_LINEAR, GL_LINEAR);
 		RHI_SetTextureWrap(texture, GL_TEXTURE_2D, GL_CLAMP_TO_EDGE);
@@ -582,16 +572,7 @@ void RE_UploadCinematic (int w, int h, int cols, int rows, const byte *data, int
 		if (dirty) {
 			// otherwise, just subimage upload it so that drivers can tell we are going to be changing
 			// it and don't try and do a texture compression
-			if ( RHI_GLESMajorVersion() >= 1 ) {
-				buffer = ri.Hunk_AllocateTempMemory( 3 * cols * rows );
-
-				R_ConvertTextureFormat( data, cols, rows, GL_RGB, GL_UNSIGNED_BYTE, buffer );
-				RHI_TextureSubImage2D(texture, GL_TEXTURE_2D, 0, 0, 0, cols, rows, GL_RGB, GL_UNSIGNED_BYTE, buffer);
-
-				ri.Hunk_FreeTempMemory( buffer );
-			} else {
-				RHI_TextureSubImage2D(texture, GL_TEXTURE_2D, 0, 0, 0, cols, rows, GL_RGBA, GL_UNSIGNED_BYTE, data);
-			}
+			RHI_TextureSubImage2D(texture, GL_TEXTURE_2D, 0, 0, 0, cols, rows, GL_RGBA, GL_UNSIGNED_BYTE, data);
 		}
 	}
 }
@@ -1034,7 +1015,8 @@ const void	*RB_DrawBuffer( const void *data ) {
 	if (glRefConfig.framebufferObject)
 		FBO_Bind(NULL);
 
-	RHI_SetDrawBuffer( cmd->buffer );
+	// cmd->buffer (GL_BACK, or a stereo eye's back buffer) names GL's draw
+	// buffer; the eacp RHI has one window target
 
 	// clear screen for debugging
 	if ( r_clear->integer ) {

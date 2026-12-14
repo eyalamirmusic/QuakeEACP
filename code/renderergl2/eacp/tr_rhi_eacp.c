@@ -380,11 +380,6 @@ void RHI_EacpEndFrame( void )
 		ri.Cvar_Set( "r_eacpLogDraws", va( "%d", eacp.logDraws->integer - 1 ) );
 }
 
-int RHI_GLESMajorVersion( void )
-{
-	return 0;
-}
-
 void RHI_SetDefaultState( void )
 {
 	int i;
@@ -418,25 +413,6 @@ void RHI_SetDefaultState( void )
 	eacp.clearColor[3] = 1.0f;
 
 	QEacpR_SetDepthRange( 0.0f, 1.0f );
-}
-
-int RHI_GetError( void )
-{
-	return 0;
-}
-
-void RHI_CheckErrors( char *file, int line )
-{
-}
-
-void RHI_PrintExtensions( void )
-{
-	ri.Printf( PRINT_ALL, "GL_EXTENSIONS: none (eacp)\n" );
-}
-
-qboolean RHI_HasCompiledVertexArrays( void )
-{
-	return qfalse;
 }
 
 void RHI_PrintMemInfo( void )
@@ -496,11 +472,6 @@ void RHI_SetViewport( int x, int y, int width, int height )
 void RHI_SetScissor( int x, int y, int width, int height )
 {
 	QEacpR_SetScissor( x, y, width, height );
-}
-
-void RHI_SetDrawBuffer( int buffer )
-{
-	// one target; GL_FRONT/GL_BACK mean nothing to eacp
 }
 
 void RHI_Finish( void )
@@ -563,11 +534,6 @@ void RHI_SetDepthClamp( qboolean enable )
 	// 5e: around the depth fill of a VPF_DEPTHCLAMP view (the sun's cascades);
 	// the draws in between get QEACP_GENERIC_DEPTHCLAMP (RHI_DrawIndexed)
 	eacp.depthClamp = enable;
-}
-
-void RHI_SetOverdrawStencil( qboolean enable )
-{
-	// no stencil plane (r_measureOverdraw)
 }
 
 /*
@@ -1265,18 +1231,6 @@ void RHI_SetTextureWrap( GLuint texture, GLenum target, int wrapMode )
 		t->repeat = ( wrapMode == GL_REPEAT );
 }
 
-void RHI_SetTextureWrapR( GLuint texture, GLenum target, int wrapMode )
-{
-}
-
-void RHI_SetTextureAnisotropy( GLuint texture, GLenum target, int anisotropy )
-{
-}
-
-void RHI_SetTextureCompare( GLuint texture, GLenum target )
-{
-}
-
 int RHI_BindTexture( int tmu, GLenum target, GLuint texture )
 {
 	if ( tmu < 0 || tmu >= QEACP_MAX_TMUS )
@@ -1453,11 +1407,6 @@ void RHI_SetVertexAttrib( int attribIndex, const vaoAttrib_t *vAtb, int extraOff
 
 	if ( b && attribIndex >= 0 && attribIndex < ATTR_INDEX_COUNT )
 		b->attribExtra[attribIndex] = extraOffset;
-}
-
-void RHI_EnableVertexAttrib( int attribIndex, qboolean enable )
-{
-	// glState.vertexAttribsEnabled is kept by the caller (RB_UpdateTessVao)
 }
 
 void RHI_BindBuffer( int type, GLuint buffer )
@@ -2833,15 +2782,6 @@ void RHI_DeleteProgram( shaderProgram_t *program )
 		eacp.program = 0;
 }
 
-int RHI_GetUniformLocation( shaderProgram_t *program, const char *name )
-{
-	return 0;
-}
-
-void RHI_ShowProgramUniforms( shaderProgram_t *program )
-{
-}
-
 int RHI_BindProgram( GLuint program )
 {
 	if ( eacp.program == program )
@@ -2855,14 +2795,6 @@ void RHI_BindNullProgram( void )
 {
 	eacp.program = 0;
 }
-
-void RHI_ProgramUniform1i( shaderProgram_t *program, int location, int value ) {}
-void RHI_ProgramUniform1f( shaderProgram_t *program, int location, float value ) {}
-void RHI_ProgramUniform2f( shaderProgram_t *program, int location, float v0, float v1 ) {}
-void RHI_ProgramUniform3f( shaderProgram_t *program, int location, float v0, float v1, float v2 ) {}
-void RHI_ProgramUniform4f( shaderProgram_t *program, int location, float v0, float v1, float v2, float v3 ) {}
-void RHI_ProgramUniform1fv( shaderProgram_t *program, int location, int count, const float *v ) {}
-void RHI_ProgramUniformMatrix4fv( shaderProgram_t *program, int location, int count, const float *m ) {}
 
 /*
 ====================================================================
@@ -3146,11 +3078,6 @@ READBACK AND QUERIES
 ====================================================================
 */
 
-int RHI_GetPackAlignment( void )
-{
-	return 1;
-}
-
 void RHI_ReadPixels( int x, int y, int width, int height, GLenum format, GLenum type, void *data )
 {
 	const int count = width * height;
@@ -3237,7 +3164,6 @@ void RHI_EndOcclusionQuery( void )
 
 // QEacpR_QueryResult waits for the frame that wrote the query, as GL's
 // glGetQueryObjectuiv(GL_QUERY_RESULT) does
-qboolean RHI_QueryResultAvailable( GLuint query ) { return qtrue; }
 
 GLuint RHI_GetQueryResult( GLuint query )
 {

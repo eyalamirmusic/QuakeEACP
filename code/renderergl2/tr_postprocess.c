@@ -275,21 +275,6 @@ static qboolean RB_UpdateSunFlareVis(void)
 	if (!tr.sunFlareQueryActive[tr.sunFlareQueryIndex])
 		return qtrue;
 
-	/* debug code */
-	if (0)
-	{
-		int iter;
-		for (iter=0 ; ; ++iter)
-		{
-			if (RHI_QueryResultAvailable(tr.sunFlareQuery[tr.sunFlareQueryIndex]))
-				break;
-		}
-
-		ri.Printf(PRINT_DEVELOPER, "Waited %d iterations\n", iter);
-	}
-	
-	// Note: On desktop OpenGL this is a sample count (glRefConfig.occlusionQueryTarget == GL_SAMPLES_PASSED)
-	// but on OpenGL ES this is a boolean (glRefConfig.occlusionQueryTarget == GL_ANY_SAMPLES_PASSED)
 	sampleCount = RHI_GetQueryResult(tr.sunFlareQuery[tr.sunFlareQueryIndex]);
 	return sampleCount > 0;
 }
