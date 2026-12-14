@@ -2096,7 +2096,10 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 	// if not rgba8 and uploading an image, skip picmips.
 	if (!cubemap)
 	{
-		if (rgba8)
+		// An RGBA8 image with a chain of its own (a DDS's) is not rescaled:
+		// its levels follow level 0 in pic, at level 0's size, so picmip
+		// drops its top levels, as it does a compressed one's.
+		if (rgba8 && (!pic || numMips < 2))
 			scaled = RawImage_ScaleToPower2(&pic, &width, &height, type, flags, &resampledBuffer);
 		else if (pic && picmip)
 		{
@@ -2338,6 +2341,7 @@ image_t	*R_FindImageFile( const char *name, imgType_t type, imgFlags_t flags )
 	int		width, height;
 	byte	*pic;
 	GLenum  picFormat;
+	GLenum  internalFormat = 0;
 	int picNumMips;
 	long	hash;
 	imgFlags_t checkFlagsTrue, checkFlagsFalse;
@@ -2477,21 +2481,38 @@ image_t	*R_FindImageFile( const char *name, imgType_t type, imgFlags_t flags )
 		}
 	}
 
-	// force mipmaps off if image is compressed but doesn't have enough mips
-	if ((flags & IMGFLAG_MIPMAP) && picFormat != GL_RGBA8 && picFormat != GL_SRGB8_ALPHA8_EXT)
+	// A compressed image (a DDS's blocks): kept as blocks, or decoded into
+	// RGBA8 as it is uploaded, as the backend says (RHI_CompressedImageFormat).
+	// Kept, mipmaps are forced off if it doesn't have enough of them (blocks
+	// cannot be averaged); decoded, a short chain is completed as an RGBA8
+	// image's is.
+	if (picFormat != GL_RGBA8 && picFormat != GL_SRGB8_ALPHA8_EXT)
 	{
 		int wh = MAX(width, height);
 		int neededMips = 0;
+		qboolean shortChain;
 		while (wh)
 		{
 			neededMips++;
 			wh >>= 1;
 		}
-		if (neededMips > picNumMips)
+		shortChain = (flags & IMGFLAG_MIPMAP) && neededMips > picNumMips;
+
+		internalFormat = RHI_CompressedImageFormat(picFormat, pic, width, height, picNumMips,
+			(flags & IMGFLAG_CUBEMAP) ? 6 : 1, shortChain);
+
+		if (!internalFormat)
+		{
+			ri.Printf( PRINT_WARNING, "WARNING: %s: compressed format 0x%x is not supported\n", name, picFormat );
+			ri.Free( pic );
+			return NULL;
+		}
+
+		if (shortChain && internalFormat == picFormat)
 			flags &= ~IMGFLAG_MIPMAP;
 	}
 
-	image = R_CreateImage2( ( char * ) name, pic, width, height, picFormat, picNumMips, type, flags, 0 );
+	image = R_CreateImage2( ( char * ) name, pic, width, height, picFormat, picNumMips, type, flags, internalFormat );
 	ri.Free( pic );
 	return image;
 }

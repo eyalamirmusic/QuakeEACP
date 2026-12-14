@@ -279,6 +279,13 @@ static struct {
 	int				cubeFaceCopies;		// RB_CapShadowMap's copies into the shadow cubes
 	int				cubeFaceUploads;	// a DDS cube's faces and levels (R_LoadCubemaps)
 	int				cubeFaceReads;		// exportCubemaps' reads of a face
+
+	// compressed DDS images (BLOCK-COMPRESSED TEXTURES, below)
+	cvar_t			*blockCompression;	// r_eacpBlockCompression: keep blocks the device takes (latched)
+	int				blockImages;		// images kept as blocks (RHI_CompressedImageFormat)
+	int				decodedImages;		// images decoded into RGBA8
+	int				blockUploads;		// levels (of a face) uploaded as blocks
+	int				decodedUploads;		// levels (of a face) decoded and uploaded
 } eacp;
 
 /*
@@ -365,6 +372,17 @@ void RHI_InitCapabilities( void )
 	ri.Cvar_SetDescription( eacp.gpuAnimation, "Animate MD3 frames and skin IQM models on the GPU (1) or on the CPU (0) (eacp backend)" );
 	glRefConfig.glslMaxAnimatedBones = eacp.gpuAnimation->integer ? QEACP_MAX_BONES : 0;
 
+	// Compressed DDS images: their blocks are kept where the device takes
+	// them (BC1-BC7; WebGPU only with texture-compression-bc), decoded into
+	// RGBA8 otherwise (BC1-BC5). 0 decodes every one that can be, to compare
+	// the two or to try the decoder where the device has the formats.
+	eacp.blockCompression = ri.Cvar_Get( "r_eacpBlockCompression", "1", CVAR_TEMP | CVAR_LATCH );
+	ri.Cvar_SetDescription( eacp.blockCompression, "Keep compressed (DDS) textures as blocks where the device takes "
+		"them (1) or decode BC1-BC5 into RGBA8 (0) (eacp backend)" );
+	ri.Printf( PRINT_ALL, "eacp: compressed textures %s\n",
+		!QEacpR_SupportsFormat( QEACP_FORMAT_BC1 ) ? "decoded into RGBA8 (the device has no BC formats)"
+		: eacp.blockCompression->integer ? "kept as blocks" : "decoded into RGBA8 (r_eacpBlockCompression 0)" );
+
 	// 5f-B: r_dlightMode 2 is drawn as GL draws it (plan.md G31): before the
 	// main view, six VPF_SHADOWMAP views per dlight, each copied into a face
 	// of the dlight's shadow cube (RB_CapShadowMap: QEacpR_CopyToCubeFace).
@@ -444,6 +462,8 @@ void RHI_PrintMemInfo( void )
 		"shadow cube faces (5f-B)\n", eacp.cubeFaceDraws, eacp.cubeMapDraws, eacp.cubeFaceCopies );
 	ri.Printf( PRINT_ALL, "eacp: %d cube face uploads (DDS cubemaps), %d cube face reads (exportCubemaps)\n",
 		eacp.cubeFaceUploads, eacp.cubeFaceReads );
+	ri.Printf( PRINT_ALL, "eacp: compressed images: %d kept as blocks (%d levels uploaded), %d decoded into RGBA8 "
+		"(%d levels)\n", eacp.blockImages, eacp.blockUploads, eacp.decodedImages, eacp.decodedUploads );
 }
 
 /*
@@ -635,10 +655,17 @@ static void EacpTextureEnsure( GLuint texture, eacpTexture_t *t )
 ** EacpFormat
 **
 ** The eacp format a GL internal format is kept in (G23): the float ones the
-** FBOs ask for keep their precision, everything else is RGBA8.
+** FBOs ask for keep their precision, a DDS's compressed one its blocks where
+** they are kept (EacpKeepsBlocks), everything else is RGBA8.
 */
+static int EacpBlockFormat( GLenum format );
+static qboolean EacpKeepsBlocks( GLenum format );
+
 static int EacpFormat( GLint internalFormat )
 {
+	if ( EacpKeepsBlocks( internalFormat ) )
+		return EacpBlockFormat( internalFormat );
+
 	switch ( internalFormat )
 	{
 		case GL_RGBA16F_ARB:
@@ -987,6 +1014,340 @@ static const byte *EacpToFormat( int format, const byte *rgba, int count )
 	return eacp.formatPixels;
 }
 
+/*
+====================================================================
+
+BLOCK-COMPRESSED TEXTURES
+
+A DDS file's blocks (R_LoadDDS keeps the file's format, picFormat a GL
+compressed one): BC1-BC3 (S3TC/DXT1-5), BC4-BC5 (RGTC) and BC6H-BC7 (BPTC).
+glConfig.textureCompression stays TC_NONE, so the engine compresses nothing
+itself and nothing else arrives compressed.
+
+eacp has every one of them (the sRGB ones are kept in their linear twins, as
+an sRGB RGBA8 image is, G23), sampled only, its chain the file's: blocks have
+no average, so eacp builds none. Where the device takes them they are kept as
+they are. Otherwise (WebGPU without texture-compression-bc, a Vulkan device
+without textureCompressionBC, r_eacpBlockCompression 0) BC1-BC5 are decoded
+into RGBA8 as they are uploaded, and so is an image whose chain is short in
+the file (exportCubemaps writes level 0 alone): decoded, it is an RGBA8
+image, its missing levels built on the GPU from level 0 as GL's
+glGenerateMipmap builds them, where blocks kept would have no levels at all
+(upstream forces mipmaps off). BC6H, BC7 and the signed RGTC ones have no
+decoder here: kept where the device takes them, refused otherwise.
+
+The decoder is the D3D/S3TC one: 5:6:5 endpoints widened by replicating
+their top bits, the interpolated colours rounded to nearest; GL's RGB DXT1
+reads the transparent texel of a three-colour block as opaque black, which
+the RGBA BC1 eacp has does not, so such a DXT1 is decoded too.
+====================================================================
+*/
+
+// the QEACP_FORMAT_* that GL compressed format `format`'s blocks are kept
+// in, -1 if it is none of them
+static int EacpBlockFormat( GLenum format )
+{
+	switch ( format )
+	{
+		case GL_COMPRESSED_RGB_S3TC_DXT1_EXT:
+		case GL_COMPRESSED_SRGB_S3TC_DXT1_EXT:
+		case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+		case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT:
+			return QEACP_FORMAT_BC1;
+		case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
+		case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT:
+			return QEACP_FORMAT_BC2;
+		case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
+		case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT:
+			return QEACP_FORMAT_BC3;
+		case GL_COMPRESSED_RED_RGTC1:
+			return QEACP_FORMAT_BC4;
+		case GL_COMPRESSED_SIGNED_RED_RGTC1:
+			return QEACP_FORMAT_BC4S;
+		case GL_COMPRESSED_RG_RGTC2:
+			return QEACP_FORMAT_BC5;
+		case GL_COMPRESSED_SIGNED_RG_RGTC2:
+			return QEACP_FORMAT_BC5S;
+		case GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_ARB:
+			return QEACP_FORMAT_BC6H;
+		case GL_COMPRESSED_RGBA_BPTC_UNORM_ARB:
+		case GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_ARB:
+			return QEACP_FORMAT_BC7;
+		default:
+			return -1;
+	}
+}
+
+static qboolean EacpIsBlockFormat( int format )
+{
+	return format >= QEACP_FORMAT_BC1;
+}
+
+static int EacpBlockBytes( int format )
+{
+	return ( format == QEACP_FORMAT_BC1 || format == QEACP_FORMAT_BC4 || format == QEACP_FORMAT_BC4S ) ? 8 : 16;
+}
+
+// whether `format`'s blocks are kept as they are: the device takes them and
+// r_eacpBlockCompression lets it
+static qboolean EacpKeepsBlocks( GLenum format )
+{
+	const int block = EacpBlockFormat( format );
+
+	return block >= 0 && eacp.blockCompression && eacp.blockCompression->integer
+		&& QEacpR_SupportsFormat( block );
+}
+
+// whether EacpDecodeBlocks decodes `format`
+static qboolean EacpCanDecode( GLenum format )
+{
+	const int block = EacpBlockFormat( format );
+
+	return block == QEACP_FORMAT_BC1 || block == QEACP_FORMAT_BC2 || block == QEACP_FORMAT_BC3
+		|| block == QEACP_FORMAT_BC4 || block == QEACP_FORMAT_BC5;
+}
+
+// GL's RGB DXT1, whose transparent texels are opaque black
+static qboolean EacpIsOpaqueDxt1( GLenum format )
+{
+	return format == GL_COMPRESSED_RGB_S3TC_DXT1_EXT || format == GL_COMPRESSED_SRGB_S3TC_DXT1_EXT;
+}
+
+static void EacpUnpack565( unsigned colour, byte out[4] )
+{
+	const int r = ( colour >> 11 ) & 31, g = ( colour >> 5 ) & 63, b = colour & 31;
+
+	out[0] = (byte)( ( r << 3 ) | ( r >> 2 ) );
+	out[1] = (byte)( ( g << 2 ) | ( g >> 4 ) );
+	out[2] = (byte)( ( b << 3 ) | ( b >> 2 ) );
+	out[3] = 255;
+}
+
+// a BC1 colour block's 16 texels; BC2 and BC3 colour blocks are always of
+// four colours, a BC1 one of three and a transparent black when its first
+// endpoint is not the greater
+static void EacpDecodeColourBlock( const byte *block, qboolean fourColours, byte texels[16][4] )
+{
+	const unsigned c0 = block[0] | ( block[1] << 8 );
+	const unsigned c1 = block[2] | ( block[3] << 8 );
+	const uint32_t indices = block[4] | ( block[5] << 8 ) | ( block[6] << 16 ) | ( (uint32_t)block[7] << 24 );
+	byte palette[4][4];
+	int i, k;
+
+	fourColours = fourColours || c0 > c1;
+
+	EacpUnpack565( c0, palette[0] );
+	EacpUnpack565( c1, palette[1] );
+
+	for ( k = 0; k < 3; k++ )
+	{
+		if ( fourColours )
+		{
+			palette[2][k] = (byte)( ( 2 * palette[0][k] + palette[1][k] + 1 ) / 3 );
+			palette[3][k] = (byte)( ( palette[0][k] + 2 * palette[1][k] + 1 ) / 3 );
+		}
+		else
+		{
+			palette[2][k] = (byte)( ( palette[0][k] + palette[1][k] + 1 ) / 2 );
+			palette[3][k] = 0;
+		}
+	}
+
+	palette[2][3] = 255;
+	palette[3][3] = fourColours ? 255 : 0;
+
+	for ( i = 0; i < 16; i++ )
+		Com_Memcpy( texels[i], palette[( indices >> ( 2 * i ) ) & 3], 4 );
+}
+
+// a BC4 block (BC3's alpha, each half of BC5): 16 values of one channel
+static void EacpDecodeChannelBlock( const byte *block, byte values[16] )
+{
+	const int a0 = block[0], a1 = block[1];
+	uint64_t indices = 0;
+	byte palette[8];
+	int i;
+
+	for ( i = 0; i < 6; i++ )
+		indices |= (uint64_t)block[2 + i] << ( 8 * i );
+
+	palette[0] = (byte)a0;
+	palette[1] = (byte)a1;
+
+	if ( a0 > a1 )
+	{
+		for ( i = 1; i < 7; i++ )
+			palette[i + 1] = (byte)( ( ( 7 - i ) * a0 + i * a1 + 3 ) / 7 );
+	}
+	else
+	{
+		for ( i = 1; i < 5; i++ )
+			palette[i + 1] = (byte)( ( ( 5 - i ) * a0 + i * a1 + 2 ) / 5 );
+
+		palette[6] = 0;
+		palette[7] = 255;
+	}
+
+	for ( i = 0; i < 16; i++ )
+		values[i] = palette[( indices >> ( 3 * i ) ) & 7];
+}
+
+/*
+** EacpDecodeBlocks
+**
+** A width x height level of `format`'s blocks (EacpCanDecode) into RGBA8, in
+** the upload scratch, as GL samples them: BC4 as (r, 0, 0, 1), BC5 as
+** (r, g, 0, 1), GL's RGB DXT1 with alpha 1.
+*/
+static const byte *EacpDecodeBlocks( GLenum format, const byte *blocks, int width, int height )
+{
+	const int block = EacpBlockFormat( format );
+	const int blockBytes = EacpBlockBytes( block );
+	const int blocksWide = ( width + 3 ) / 4, blocksHigh = ( height + 3 ) / 4;
+	const qboolean opaque = EacpIsOpaqueDxt1( format );
+	byte *dst = EacpScratchPixels( width * height * 4 );
+	int bx, by, i;
+
+	for ( by = 0; by < blocksHigh; by++ )
+	{
+		for ( bx = 0; bx < blocksWide; bx++ )
+		{
+			const byte *in = blocks + ( by * blocksWide + bx ) * blockBytes;
+			byte texels[16][4];
+			byte red[16], green[16];
+
+			switch ( block )
+			{
+				case QEACP_FORMAT_BC1:
+					EacpDecodeColourBlock( in, qfalse, texels );
+
+					if ( opaque )
+					{
+						for ( i = 0; i < 16; i++ )
+							texels[i][3] = 255;
+					}
+					break;
+
+				case QEACP_FORMAT_BC2:
+					EacpDecodeColourBlock( in + 8, qtrue, texels );
+
+					for ( i = 0; i < 16; i++ )
+						texels[i][3] = (byte)( ( ( in[i / 2] >> ( 4 * ( i & 1 ) ) ) & 15 ) * 17 );
+					break;
+
+				case QEACP_FORMAT_BC3:
+					EacpDecodeColourBlock( in + 8, qtrue, texels );
+					EacpDecodeChannelBlock( in, red );
+
+					for ( i = 0; i < 16; i++ )
+						texels[i][3] = red[i];
+					break;
+
+				case QEACP_FORMAT_BC4:
+				case QEACP_FORMAT_BC5:
+					EacpDecodeChannelBlock( in, red );
+
+					if ( block == QEACP_FORMAT_BC5 )
+						EacpDecodeChannelBlock( in + 8, green );
+					else
+						Com_Memset( green, 0, sizeof( green ) );
+
+					for ( i = 0; i < 16; i++ )
+					{
+						texels[i][0] = red[i];
+						texels[i][1] = green[i];
+						texels[i][2] = 0;
+						texels[i][3] = 255;
+					}
+					break;
+
+				default:
+					Com_Memset( texels, 0, sizeof( texels ) );
+					break;
+			}
+
+			// the block's texels inside the level (a level under 4 texels
+			// wide or high is one block's corner)
+			for ( i = 0; i < 16; i++ )
+			{
+				const int x = bx * 4 + ( i & 3 ), y = by * 4 + ( i >> 2 );
+
+				if ( x < width && y < height )
+					Com_Memcpy( dst + ( y * width + x ) * 4, texels[i], 4 );
+			}
+		}
+	}
+
+	return dst;
+}
+
+// whether any of a DXT1 image's blocks (numMips levels of each of `faces`
+// faces) has a transparent texel: a three-colour block (c0 <= c1) with an
+// index of 3
+static qboolean EacpDxt1HasTransparency( const byte *data, int width, int height, int numMips, int faces )
+{
+	int face, level, i;
+
+	for ( face = 0; face < faces; face++ )
+	{
+		int w = width, h = height;
+
+		for ( level = 0; level < numMips; level++ )
+		{
+			const int blocks = ( ( w + 3 ) / 4 ) * ( ( h + 3 ) / 4 );
+
+			for ( i = 0; i < blocks; i++, data += 8 )
+			{
+				const unsigned c0 = data[0] | ( data[1] << 8 );
+				const unsigned c1 = data[2] | ( data[3] << 8 );
+				const uint32_t indices = data[4] | ( data[5] << 8 ) | ( data[6] << 16 ) | ( (uint32_t)data[7] << 24 );
+
+				if ( c0 <= c1 && ( indices & ( indices >> 1 ) & 0x55555555u ) )
+					return qtrue;
+			}
+
+			w = MAX( 1, w >> 1 );
+			h = MAX( 1, h >> 1 );
+		}
+	}
+
+	return qfalse;
+}
+
+GLenum RHI_CompressedImageFormat( GLenum format, const void *data, int width, int height,
+	int numMips, int faces, qboolean wantMips )
+{
+	qboolean keep = EacpKeepsBlocks( format );
+	const qboolean decode = EacpCanDecode( format );
+
+	// GL's RGB DXT1 reads a transparent texel as opaque black, eacp's BC1 as
+	// transparent: such an image is decoded
+	if ( keep && decode && EacpIsOpaqueDxt1( format ) && data
+		&& EacpDxt1HasTransparency( data, width, height, MAX( 1, numMips ), faces ) )
+		keep = qfalse;
+
+	// a short chain is completed if the image is decoded
+	if ( keep && !( wantMips && decode ) )
+	{
+		eacp.blockImages++;
+		return format;
+	}
+
+	if ( decode )
+	{
+		eacp.decodedImages++;
+		return GL_RGBA8;
+	}
+
+	if ( keep )
+	{
+		eacp.blockImages++;
+		return format;
+	}
+
+	return 0;
+}
+
 static qboolean EacpTextureTarget( eacpTexture_t *t, GLenum target )
 {
 	if ( target == GL_TEXTURE_2D )
@@ -1023,6 +1384,10 @@ static GLuint EacpCubeEnsure( GLuint texture, qboolean depth )
 	eacpTexture_t *t = EacpTexture( texture );
 
 	if ( !t || !t->cube || t->depthImage || t->width <= 0 || t->width != t->height )
+		return 0;
+
+	// a DDS's blocks are sampled only: no face of it is drawn into
+	if ( depth && EacpIsBlockFormat( t->format ) )
 		return 0;
 
 	if ( depth && !t->cubeDepth )
@@ -1103,6 +1468,10 @@ void RHI_TextureSubImage2D( GLuint texture, GLenum target, int level, int x, int
 	if ( !t || !data || width <= 0 || height <= 0 || !EacpTextureTarget( t, target ) )
 		return;
 
+	// texels into blocks: never asked for (RHI_CompressedTextureSubImage2D)
+	if ( EacpIsBlockFormat( t->format ) )
+		return;
+
 	// A cube with pixels is a DDS from cubemaps/ (R_LoadCubemaps; what
 	// exportCubemaps writes is RGBA8), uploaded face by face and level by
 	// level as the file has them. The cube is made with its depth planes, as
@@ -1151,11 +1520,63 @@ void RHI_CompressedTextureSubImage2D( GLuint texture, GLenum target, int level, 
 	int width, int height, GLenum format, int size, const void *data )
 {
 	// glRefConfig.textureCompression is TCR_NONE and glConfig's TC_NONE, so
-	// only a DDS file reaches here (R_LoadDDS keeps its own format)
-	if ( !eacp.warnedCompressed )
+	// only a DDS file reaches here (R_LoadDDS keeps its own format), level by
+	// level (and face by face), into a texture RHI_CompressedImageFormat
+	// chose: one of the file's blocks, or an RGBA8 one they are decoded into
+	// (BLOCK-COMPRESSED TEXTURES)
+	eacpTexture_t *t = EacpTexture( texture );
+	const int block = EacpBlockFormat( format );
+	const qboolean keep = t && EacpIsBlockFormat( t->format );
+	const void *pixels;
+
+	if ( !t || !data || width <= 0 || height <= 0 || !EacpTextureTarget( t, target ) )
+		return;
+
+	if ( block < 0 || ( keep ? t->format != block : !EacpCanDecode( format ) )
+		|| size < ( ( width + 3 ) / 4 ) * ( ( height + 3 ) / 4 ) * EacpBlockBytes( block ) )
 	{
-		ri.Printf( PRINT_WARNING, "eacp: compressed texture format 0x%x is not supported yet\n", format );
-		eacp.warnedCompressed = qtrue;
+		if ( !eacp.warnedCompressed )
+		{
+			ri.Printf( PRINT_WARNING, "eacp: compressed texture format 0x%x is not supported here\n", format );
+			eacp.warnedCompressed = qtrue;
+		}
+		return;
+	}
+
+	if ( t->cube )
+	{
+		// blocks kept make a cube that is sampled only; decoded ones one
+		// with its depth planes, as RHI_TextureSubImage2D's
+		if ( target == GL_TEXTURE_2D || !EacpCubeEnsure( texture, !keep ) || level >= t->levels )
+			return;
+	}
+	else
+	{
+		EacpTextureEnsure( texture, t );
+
+		if ( !t->defined || level >= t->levels )
+			return;
+	}
+
+	if ( keep )
+	{
+		pixels = data;
+		eacp.blockUploads++;
+	}
+	else
+	{
+		pixels = EacpToFormat( t->format, EacpDecodeBlocks( format, data, width, height ), width * height );
+		eacp.decodedUploads++;
+	}
+
+	if ( t->cube )
+	{
+		QEacpR_TextureUploadFace( texture, target - GL_TEXTURE_CUBE_MAP_POSITIVE_X, level, x, y, width, height, pixels );
+		eacp.cubeFaceUploads++;
+	}
+	else
+	{
+		QEacpR_TextureUpload( texture, level, x, y, width, height, pixels );
 	}
 }
 
@@ -1166,7 +1587,7 @@ void RHI_GenerateMipmaps( GLuint texture, GLenum target )
 	// with FBOs (5d) the engine uploads level 0 and asks for the rest; 5f-B: a
 	// cube's after each face's view (RB_DrawSurfs into tr.renderCubeFbo), every
 	// face's chain from its own level 0
-	if ( !t || !t->defined || t->levels < 2 )
+	if ( !t || !t->defined || t->levels < 2 || EacpIsBlockFormat( t->format ) )
 		return;
 
 	// A DDS cube with fewer levels than its chain (exportCubemaps writes level
