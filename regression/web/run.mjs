@@ -28,6 +28,15 @@
 //   --size <WxH>        the window (gate: 640x480; otherwise 1280x720)
 //   --timeout <n>       give up after n seconds (300)
 //   --headful           a visible window instead of headless
+//   --browser <name>    chrome (the default, headless, over the DevTools
+//                       protocol) or safari (macOS, a window, over
+//                       safaridriver's WebDriver; see launchSafari for the
+//                       one-time setup). smoke and shots; a gate needs the
+//                       page exactly 640x480, which only Chrome is made to give
+//
+// The page is served with this script's harness first in its <head>: the
+// console comes back through it (console.log in --out), the frames it reads
+// back, and the counters smoke reads.
 //
 // How a frame is read on the Web: the engine names the frame
 // (renderercommon/tr_gate.c, Module.qeacpGateFrame) and shows it without
@@ -91,6 +100,7 @@ function parse(argv)
             case '--size': options.size = value(); break;
             case '--timeout': options.timeout = Number(value()); break;
             case '--headful': options.headful = true; break;
+            case '--browser': options.browser = value(); break;
             default: die(`unknown option ${flag}`);
         }
     }
@@ -109,7 +119,10 @@ function parse(argv)
         : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
               .find(p => fs.existsSync(p));
 
-    if (!options.chrome || !fs.existsSync(options.chrome))
+    options.browser ??= 'chrome';
+    if (!['chrome', 'safari'].includes(options.browser))
+        die('--browser is chrome or safari');
+    if (options.browser === 'chrome' && (!options.chrome || !fs.existsSync(options.chrome)))
         die('no Chrome; pass --chrome <path>');
 
     return options;
@@ -219,11 +232,37 @@ function png(rgb, width, height)
 const types = {'.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm',
                '.pk3': 'application/octet-stream', '.json': 'application/json'};
 
-function serve(options, capture)
+// The page is served with the harness's script first in its <head>, so it
+// runs before the page's own in any browser (no DevTools protocol needed).
+function serve(options, capture, log)
 {
+    const harness = harnessScript(options);
+
     const server = http.createServer((request, response) =>
     {
         const url = new URL(request.url, 'http://localhost');
+
+        if (request.method === 'POST' && url.pathname === '/qeacp/log')
+        {
+            const parts = [];
+            request.on('data', part => parts.push(part));
+            request.on('end', () =>
+            {
+                for (const line of JSON.parse(Buffer.concat(parts).toString('utf8')))
+                    log(line);
+                response.end('ok');
+            });
+            return;
+        }
+
+        if (url.pathname === '/' || url.pathname === '/index.html')
+        {
+            const page = fs.readFileSync(path.join(options.site, 'index.html'), 'utf8')
+                             .replace('<head>', `<head>\n<script>${harness}</script>`);
+            response.writeHead(200, {'Content-Type': 'text/html', 'Cache-Control': 'no-store'});
+            response.end(page);
+            return;
+        }
 
         if (request.method === 'POST' && url.pathname === '/qeacp/frame')
         {
@@ -331,7 +370,117 @@ async function launchChrome(options, profile)
         try { chrome.kill('SIGKILL'); } catch {}
     };
 
-    return {send, evaluate, on: listener => listeners.push(listener), stop, width, height};
+    const browser = {send, evaluate, on: listener => listeners.push(listener), stop, width, height};
+
+    browser.start = async (url, onLine) =>
+    {
+        browser.on((method, params) =>
+        {
+            // what the GPU process and Chrome itself say; the page's own
+            // console comes through the harness (/qeacp/log)
+            if (method === 'Log.entryAdded')
+                onLine(`[${params.entry.source}] ${params.entry.text}`);
+            else if (method === 'Runtime.exceptionThrown')
+                onLine('exception: ' + (params.exceptionDetails.exception?.description
+                                        ?? params.exceptionDetails.text));
+        });
+
+        await send('Runtime.enable');
+        await send('Log.enable');
+        await send('Page.enable');
+        // the page exactly --size, whatever the window's own furniture takes
+        await send('Emulation.setDeviceMetricsOverride',
+                   {width, height, deviceScaleFactor: 1, mobile: false});
+        await send('Page.navigate', {url});
+    };
+
+    browser.click = async () =>
+    {
+        for (const type of ['mousePressed', 'mouseReleased'])
+            await send('Input.dispatchMouseEvent',
+                       {type, x: width / 2, y: height / 2, button: 'left', clickCount: 1});
+    };
+
+    browser.screenshot = async () =>
+        Buffer.from((await send('Page.captureScreenshot', {format: 'png'})).data, 'base64');
+
+    return browser;
+}
+
+// ---- Safari over WebDriver (safaridriver) ----------------------------------
+//
+// Needs, once per Mac: Safari > Settings > Advanced > "Show features for web
+// developers", then Settings > Developer > "Allow remote automation", and
+// `safaridriver --enable` in a terminal (it asks for an administrator's
+// password). Safari runs in a window of its own while it is driven.
+
+async function launchSafari(options)
+{
+    const [width, height] = options.size.split('x').map(Number);
+    const port = 4400 + Math.floor(Math.random() * 500);
+    const driver = spawn('/usr/bin/safaridriver', ['-p', String(port)], {stdio: 'ignore'});
+    const base = `http://127.0.0.1:${port}`;
+
+    for (let i = 0; i < 100; i++)
+    {
+        try { if ((await fetch(`${base}/status`)).ok) break; }
+        catch {}
+        await new Promise(r => setTimeout(r, 100));
+    }
+
+    const call = async (method, route, body) =>
+    {
+        const response = await fetch(`${base}${route}`, {
+            method, headers: {'Content-Type': 'application/json'},
+            body: body === undefined ? undefined : JSON.stringify(body)});
+        const result = await response.json();
+        if (result.value?.error)
+            throw new Error(`${result.value.error}: ${result.value.message}`);
+        return result.value;
+    };
+
+    let session;
+    try
+    {
+        session = (await call('POST', '/session',
+                              {capabilities: {alwaysMatch: {browserName: 'safari'}}})).sessionId;
+    }
+    catch (error)
+    {
+        driver.kill();
+        die(`Safari: ${error.message}\nrun.mjs: enable it once: Safari > Settings > Advanced > "Show features `
+            + 'for web developers"; Settings > Developer > "Allow remote automation"; then '
+            + '`safaridriver --enable` in a terminal');
+    }
+
+    const at = route => `/session/${session}${route}`;
+
+    // the window: the page gets what its furniture leaves of it
+    await call('POST', at('/window/rect'), {x: 0, y: 0, width, height: height + 80}).catch(() => {});
+
+    const browser = {width, height};
+
+    browser.evaluate = expression => call('POST', at('/execute/async'), {
+        script: `const done = arguments[arguments.length - 1];
+                 Promise.resolve((0, eval)(arguments[0])).then(done, e => done('error: ' + e));`,
+        args: [expression]});
+
+    browser.start = url => call('POST', at('/url'), {url});
+
+    browser.click = async () =>
+    {
+        const element = await call('POST', at('/element'), {using: 'css selector', value: '#overlay'});
+        await call('POST', at(`/element/${Object.values(element)[0]}/click`), {});
+    };
+
+    browser.screenshot = async () => Buffer.from(await call('GET', at('/screenshot')), 'base64');
+
+    browser.stop = () =>
+    {
+        call('DELETE', at('')).catch(() => {}).finally(() => driver.kill());
+    };
+
+    return browser;
 }
 
 // The page's side: the gate's readback, and the frame counter smoke reads.
@@ -353,6 +502,25 @@ function harnessScript(options)
     localStorage.setItem('ioquake3.gameData', 'demo');
     const decode = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
     const state = window.qeacpHarnessState = {frames: 0, gateFrames: 0, pending: 0, errors: [], exited: null};
+
+    // the page's console, sent to run.mjs (console.log there), in batches
+    const lines = [];
+    for (const level of ['log', 'info', 'warn', 'error']) {
+        const own = console[level].bind(console);
+        console[level] = (...args) => {
+            lines.push(args.map(a => typeof a === 'string' ? a : (a && a.stack) || String(a)).join(' '));
+            own(...args);
+        };
+    }
+    addEventListener('error', e => lines.push('page error: ' + e.message));
+    addEventListener('unhandledrejection', e => lines.push('unhandled rejection: ' + e.reason));
+    setInterval(() => {
+        if (!lines.length) return;
+        state.pending++;
+        fetch('/qeacp/log', {method: 'POST', body: JSON.stringify(lines.splice(0))})
+            .catch(() => {}).finally(() => state.pending--);
+    }, 200);
+
     let scratch = null;
     const capture = (frame, width, height, writePng) => {
         const canvas = window.qeacpDrawnCanvas;
@@ -445,15 +613,28 @@ async function main()
         }
     };
 
-    const server = await serve(options, capture);
+    let consoleText = '';
+    const line = text =>
+    {
+        consoleLog.write(text + '\n');
+        consoleText += text + '\n';
+        if (/^WebGPU:|GPUValidationError|validation error/i.test(text))
+        {
+            webgpuErrors++;
+            console.error(text);
+        }
+    };
+
+    const server = await serve(options, capture, line);
     const base = `http://127.0.0.1:${server.address().port}`;
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'qeacp-web-'));
-    const chrome = await launchChrome(options, profile);
+    const browser = options.browser === 'safari' ? await launchSafari(options)
+                                                 : await launchChrome(options, profile);
     const started = Date.now();
 
     const finish = code =>
     {
-        chrome.stop();
+        browser.stop();
         server.close();
         consoleLog.end();
         setTimeout(() =>
@@ -466,49 +647,19 @@ async function main()
     setTimeout(() => { console.error(`run.mjs: timed out after ${options.timeout} s`); finish(124); },
                options.timeout * 1000).unref();
 
-    chrome.on((method, params) =>
-    {
-        let text = null;
-        if (method === 'Runtime.consoleAPICalled')
-            text = params.args.map(arg => arg.value ?? arg.description ?? '').join(' ');
-        else if (method === 'Runtime.exceptionThrown')
-            text = 'exception: ' + (params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-        else if (method === 'Log.entryAdded')
-            text = `[${params.entry.source}] ${params.entry.text}`;
-
-        if (text === null)
-            return;
-
-        consoleLog.write(text + '\n');
-        if (/^WebGPU:|GPUValidationError|validation error/i.test(text))
-        {
-            webgpuErrors++;
-            console.error(text);
-        }
-    });
-
-    await chrome.send('Runtime.enable');
-    await chrome.send('Log.enable');
-    await chrome.send('Page.enable');
-    // the page exactly --size, whatever the window's own furniture takes
-    await chrome.send('Emulation.setDeviceMetricsOverride',
-                      {width: chrome.width, height: chrome.height, deviceScaleFactor: 1, mobile: false});
-    await chrome.send('Page.addScriptToEvaluateOnNewDocument', {source: harnessScript(options)});
-
     const query = new URLSearchParams({demoUrl: 'testdata/pak0.pk3'});
     if (options.mode === 'gate')
         ['+demo', 'gate'].forEach(arg => query.append('arg', arg));
     else
         ['+set', 'sv_pure', '0', '+map', options.map].forEach(arg => query.append('arg', arg));
 
-    await chrome.send('Page.navigate', {url: `${base}/index.html?${query}`});
+    await browser.start(`${base}/index.html?${query}`, line);
 
     const wait = ms => new Promise(r => setTimeout(r, ms));
-    const state = () => chrome.evaluate('JSON.stringify(window.qeacpHarnessState || {})').then(JSON.parse);
+    const state = () => browser.evaluate('JSON.stringify(window.qeacpHarnessState || {})').then(JSON.parse);
     const shot = async name =>
     {
-        const {data} = await chrome.send('Page.captureScreenshot', {format: 'png'});
-        fs.writeFileSync(path.join(options.out, name), Buffer.from(data, 'base64'));
+        fs.writeFileSync(path.join(options.out, name), await browser.screenshot());
         console.log(`run.mjs: ${name}`);
     };
 
@@ -527,7 +678,7 @@ async function main()
         hashes.sort((a, b) => a[0] - b[0]);
         fs.writeFileSync(path.join(options.out, 'hashes.txt'), hashes.map(([n, h]) => `${n},${h}\n`).join(''));
         fs.writeFileSync(path.join(options.out, 'meta.txt'),
-                         [`label=${path.basename(options.out)}`, `profile=${options.profile}`, 'box=web-chrome',
+                         [`label=${path.basename(options.out)}`, `profile=${options.profile}`, `box=web-${options.browser}`,
                           `date=${new Date().toISOString()}`, `frames=${hashes.length}`,
                           `seconds=${Math.round((Date.now() - started) / 1000)}`, `exit=${last.exited}`,
                           `webgpu_errors=${webgpuErrors}`, ...last.errors.map(e => `error=${e}`)].join('\n') + '\n');
@@ -541,7 +692,7 @@ async function main()
     for (let i = 0; i < 240 && !ready; i++)
     {
         await wait(500);
-        ready = await chrome.evaluate(`!document.getElementById('play').classList.contains('hidden')`);
+        ready = await browser.evaluate(`!document.getElementById('play').classList.contains('hidden')`);
     }
     await shot('ready.png');
     if (!ready)
@@ -550,16 +701,14 @@ async function main()
         return finish(1);
     }
 
-    for (const type of ['mousePressed', 'mouseReleased'])
-        await chrome.send('Input.dispatchMouseEvent',
-                          {type, x: chrome.width / 2, y: chrome.height / 2, button: 'left', clickCount: 1});
+    await browser.click();
 
     // the map loads behind the click
     let loaded = false;
     for (let i = 0; i < 120 && !loaded; i++)
     {
         await wait(500);
-        loaded = fs.readFileSync(path.join(options.out, 'console.log'), 'utf8').includes('Server: ' + options.map);
+        loaded = consoleText.includes('Server: ' + options.map);
     }
 
     // and its level load (the cgame's precaches) behind that
@@ -580,7 +729,7 @@ async function main()
     // a picture, not a cleared canvas: the colours of a read back, taken
     // right after a frame's submit (a WebGPU canvas holds its picture only
     // in the task that drew it)
-    const colours = await chrome.evaluate(`new Promise(resolve => qeacpAfterSubmit(() => {
+    const colours = await browser.evaluate(`new Promise(resolve => qeacpAfterSubmit(() => {
         const canvas = window.qeacpDrawnCanvas;
         const probe = document.createElement('canvas');
         probe.width = canvas.width;
@@ -594,7 +743,7 @@ async function main()
     }))`);
     await shot('last.png');
 
-    const limits = await chrome.evaluate(`(async () => {
+    const limits = await browser.evaluate(`(async () => {
         const adapter = await navigator.gpu?.requestAdapter();
         return adapter ? adapter.info?.vendor + ' ' + adapter.info?.architecture + ', maxTextureDimension2D '
                          + adapter.limits.maxTextureDimension2D : 'no adapter';
