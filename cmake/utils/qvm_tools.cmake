@@ -26,6 +26,9 @@ ExternalProject_Add(qvm_tools
         # its CPM_modules directory), which would not survive CMAKE_ARGS.
         -DCMAKE_MODULE_PATH=${CMAKE_SOURCE_DIR}/cmake
         -DCMAKE_MINIMUM_REQUIRED_VERSION=${CMAKE_MINIMUM_REQUIRED_VERSION}
+        # Nothing is installed (INSTALL_COMMAND ""); named so CMake 4.5's
+        # CMP0225 has no default prefix to warn about.
+        -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR>
         ${BUILD_TYPE_ARG}
     BUILD_ALWAYS TRUE
     BUILD_BYPRODUCTS ${Q3RCC} ${Q3CPP} ${Q3LCC} ${Q3ASM}
