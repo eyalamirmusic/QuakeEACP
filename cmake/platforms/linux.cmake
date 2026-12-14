@@ -1,4 +1,4 @@
-# Linux-like specific settings, i.e. including FreeBSD etc.
+# Linux specific settings (x86_64 and aarch64)
 
 if(NOT UNIX OR APPLE)
     return()

@@ -22,11 +22,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "qasm-inline.h"
 
-#if defined (__i386__) || defined(__x86_64__)
-static const unsigned short fpucw = 0x0C7F;
+#if defined(__x86_64__)
 
 /*
- * GNU inline asm ftol conversion functions using SSE or FPU
+ * GNU inline asm ftol conversion functions using SSE
  */
 
 long qftolsse(float f)
@@ -54,46 +53,6 @@ int qvmftolsse(void)
     : "=r" (retval)
     :
     : "%xmm0"
-  );
-  
-  return retval;
-}
-
-long qftolx87(float f)
-{
-  long retval;
-  unsigned short oldcw = 0;
-
-  __asm__ volatile
-  (
-    "fnstcw %2\n"
-    "fldcw %3\n"
-    "flds %1\n"
-    "fistpl %1\n"
-    "fldcw %2\n"
-    "mov %1, %0\n"
-    : "=r" (retval)
-    : "m" (f), "m" (oldcw), "m" (fpucw)
-  );
-  
-  return retval;
-}
-
-int qvmftolx87(void)
-{
-  int retval;
-  unsigned short oldcw = 0;
-
-  __asm__ volatile
-  (
-    "fnstcw %1\n"
-    "fldcw %2\n"
-    "flds (" EDI ", " EBX ", 4)\n"
-    "fistpl (" EDI ", " EBX ", 4)\n"
-    "fldcw %1\n"
-    "mov (" EDI ", " EBX ", 4), %0\n"
-    : "=r" (retval)
-    : "m" (oldcw), "m" (fpucw)
   );
   
   return retval;

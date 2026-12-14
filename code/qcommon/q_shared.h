@@ -109,15 +109,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define Q_UNUSED_VAR __attribute__((unused))
 #define Q_NO_RETURN __attribute__((noreturn))
 
-#ifdef __MINGW32__
-// For some reason MinGW wants both gnu_printf and ms_printf
-#define Q_PRINTF_FUNC(fmt, va) \
-	__attribute__((format(gnu_printf, fmt, va))) \
-	__attribute__((format(ms_printf, fmt, va)))
-#else
 #define Q_PRINTF_FUNC(fmt, va) __attribute__((format(printf, fmt, va)))
-#endif
-
 #define Q_SCANF_FUNC(fmt, va) __attribute__((format(scanf, fmt, va)))
 #define Q_ALIGN(x) __attribute__((aligned(x)))
 #else
@@ -449,17 +441,6 @@ int Q_isnan(float x);
   #define Q_SnapVector qsnapvectorsse
 
   extern int (*Q_VMftol)(void);
-#elif id386
-  extern long QDECL qftolx87(float f);
-  extern long QDECL qftolsse(float f);
-  extern int QDECL qvmftolx87(void);
-  extern int QDECL qvmftolsse(void);
-  extern void QDECL qsnapvectorx87(vec3_t vec);
-  extern void QDECL qsnapvectorsse(vec3_t vec);
-
-  extern long (QDECL *Q_ftol)(float f);
-  extern int (QDECL *Q_VMftol)(void);
-  extern void (QDECL *Q_SnapVector)(vec3_t vec);
 #else
   // Q_ftol must expand to a function name so the pluggable renderer can take
   // its address
@@ -492,34 +473,8 @@ int Q_isnan(float x);
 #endif
 */
 
-#if idppc
-
-static ID_INLINE float Q_rsqrt( float number ) {
-		float x = 0.5f * number;
-                float y;
-#ifdef __GNUC__            
-                asm("frsqrte %0,%1" : "=f" (y) : "f" (number));
-#else
-		y = __frsqrte( number );
-#endif
-		return y * (1.5f - (x * y * y));
-	}
-
-#ifdef __GNUC__            
-static ID_INLINE float Q_fabs(float x) {
-    float abs_x;
-    
-    asm("fabs %0,%1" : "=f" (abs_x) : "f" (x));
-    return abs_x;
-}
-#else
-#define Q_fabs __fabsf
-#endif
-
-#else
 float Q_fabs( float f );
 float Q_rsqrt( float f );		// reciprocal square root
-#endif
 
 #define SQRTFAST( x ) ( (x) * Q_rsqrt( x ) )
 

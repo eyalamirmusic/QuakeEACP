@@ -27,14 +27,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #	include <winsock2.h>
 #	include <ws2tcpip.h>
 #	if WINVER < 0x501
-#		ifdef __MINGW32__
-			// wspiapi.h isn't available on MinGW, so if it's
-			// present it's because the end user has added it
-			// and we should look for it in our tree
-#			include "wspiapi.h"
-#		else
-#			include <wspiapi.h>
-#		endif
+#		include <wspiapi.h>
 #	else
 #		include <ws2spi.h>
 #	endif
@@ -80,13 +73,7 @@ static qboolean	winsockInitialized = qfalse;
 #	include <sys/types.h>
 #	include <sys/time.h>
 #	include <unistd.h>
-#	if !defined(__sun) && !defined(__sgi)
-#		include <ifaddrs.h>
-#	endif
-
-#	ifdef __sun
-#		include <sys/filio.h>
-#	endif
+#	include <ifaddrs.h>
 
 typedef int SOCKET;
 #	define INVALID_SOCKET		-1
@@ -1275,7 +1262,7 @@ static void NET_AddLocalAddress(char *ifname, struct sockaddr *addr, struct sock
 	}
 }
 
-#if defined(__linux__) || defined(__APPLE__) || defined(__BSD__)
+#if defined(__linux__) || defined(__APPLE__)
 static void NET_GetLocalAddress(void)
 {
 	struct ifaddrs *ifap, *search;

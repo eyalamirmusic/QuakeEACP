@@ -6,20 +6,14 @@ endif()
 
 include(utils/arch)
 
-if(ARCH MATCHES "x86" OR ARCH MATCHES "x86_64")
+if(ARCH STREQUAL "x86_64")
     enable_language(ASM_MASM)
 
     set(ASM_SOURCES
         ${SOURCE_DIR}/asm/snapvector.asm
         ${SOURCE_DIR}/asm/ftola.asm
+        ${SOURCE_DIR}/asm/vm_x86_64.asm
     )
-endif()
-
-if(ARCH MATCHES "x86_64")
-    list(APPEND ASM_SOURCES ${SOURCE_DIR}/asm/vm_x86_64.asm)
-    set_source_files_properties(
-        ${ASM_SOURCES}
-        PROPERTIES COMPILE_DEFINITIONS "idx64")
 endif()
 
 # Baseline warnings

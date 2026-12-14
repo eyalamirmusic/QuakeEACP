@@ -23,10 +23,6 @@ list(APPEND COMMON_LIBRARIES
     psapi  # EnumProcesses
 )
 
-if(MINGW)
-    list(APPEND COMMON_LIBRARIES mingw32)
-endif()
-
 list(APPEND CLIENT_DEFINITIONS USE_ICON)
 
 set_source_files_properties(${SOURCE_DIR}/sys/win_resource.rc

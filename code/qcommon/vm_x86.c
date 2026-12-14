@@ -19,19 +19,17 @@ along with Quake III Arena source code; if not, write to the Free Software
 Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
-// vm_x86.c -- load time compiler and execution environment for x86
+// vm_x86.c -- load time compiler and execution environment for x86_64
+// (the !idx64 branches below are upstream's 32-bit x86 code, never compiled
+// now that only x86_64 builds this file)
 
-#if defined (__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64)
+#if defined(__x86_64__) || defined(_M_X64)
 
 #include "vm_local.h"
 
 #ifdef _WIN32
   #include <windows.h>
 #else
-  #ifdef __FreeBSD__
-  #include <sys/types.h>
-  #endif
-
   #include <sys/mman.h> // for PROT_ stuff
 
   /* need this on NX enabled systems (i386 with PAE kernel or

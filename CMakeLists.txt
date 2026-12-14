@@ -51,10 +51,10 @@ if(EMSCRIPTEN)
         "client is no longer built.")
 endif()
 
-if(BUILD_CLIENT AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-    message(FATAL_ERROR "The client (ioquake3-eacp) needs a 64-bit target: eacp "
-        "requires one. Configure with -DBUILD_CLIENT=OFF for ioq3ded and the game "
-        "modules alone.")
+if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT EMSCRIPTEN)
+    message(FATAL_ERROR "32-bit targets are not supported: the targets are "
+        "Windows x64, macOS x86_64/arm64, Linux x86_64/aarch64 and, later, "
+        "Emscripten (wasm32).")
 endif()
 
 # Release build by default, set externally if you want something else

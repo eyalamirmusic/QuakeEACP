@@ -72,11 +72,7 @@ Set FPU control word to default value
 #define FPUCWMASK1 (_MCW_RC | _MCW_EM)
 #define FPUCW (_RC_NEAR | _MCW_EM | _PC_53)
 
-#if idx64
-#define FPUCWMASK	(FPUCWMASK1)
-#else
-#define FPUCWMASK	(FPUCWMASK1 | _MCW_PC)
-#endif
+#define FPUCWMASK	(FPUCWMASK1)	// x64: no precision control
 
 void Sys_SetFloatEnv(void)
 {
