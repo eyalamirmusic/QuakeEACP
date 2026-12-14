@@ -31,7 +31,9 @@ on `phase5f-int` and fast-forwarded into `main` (`main` = `phase5f-int` =
 eacp is pinned to `43de65c4` (`cmake/Eacp.cmake`); neither 5e nor 5f needed an
 eacp change. The SDL build is removed from CMake and CI (`remove-sdl-build`,
 Phase 6): only `ioquake3-eacp`, `ioq3ded` and the game modules are built. The
-Web is not started: an Emscripten configure stops with a `FATAL_ERROR`.
+Web builds and plays in Chrome on WebGPU (`web-port`, Phase 7's "As built: the
+Web"); CI is one lane, the Web build deployed to GitHub Pages
+(`.github/workflows/pages.yml`).
 
 **Remaining work, in order:**
 
@@ -43,25 +45,19 @@ Web is not started: an Emscripten configure stops with a `FATAL_ERROR`.
    headless Wayland KWin ran); a macOS `.app` started from Finder or `open` with no
    `+set fs_basepath` (`Sys_StripAppBundle`); a real minimise or occlusion on macOS
    (G10's fallback timer, only run with a test build).
-2. **CI for the desktops:** `build.yml`'s Windows, Linux (eacp's apt list, no
-   SDL2) and macOS jobs now build `ioquake3-eacp`, never run yet; make them pass,
-   and add the gate on Linux under lavapipe, where eacp's GPU tests already run headless; its data is
-   §7's open question. Remove the unused `bytesPerTexel`
-   (`code/renderergl2/eacp/tr_rhi_eacp.cpp:557`, a clang and gcc warning since 5d)
-   so the eacp C++ builds clean.
-3. **The Web** (Phase 7): `ioquake3-eacp` under Emscripten on eacp's WebGPU host
-   (dhewm3 has the recipe), in place of the Emscripten `FATAL_ERROR` in
-   `CMakeLists.txt` and the old SDL link options in `cmake/platforms/emscripten.cmake`;
-   MakeASound for sound; QVMs only (`emscripten.cmake` turns
-   native game libraries off). WebGPU gaps to handle: no `generateMipmaps`, which
-   every mipmapped texture uses once FBOs are on (5d), so CPU mips or a mip pass
-   there (G14); no occlusion queries, so `glRefConfig.occlusionQuery` off (flares
-   and sun rays, both off by default, G14); `Texture::read` only under the JSPI
-   pump (gate captures); `glConfig.maxTextureSize` hard-coded 16384
-   (`tr_rhi_eacp.cpp:1275`) against WebGPU's default 8192 limit (G22).
-   Acceptance: the menu and the gate demo play in a browser with sound and input,
-   and a perceptual gate against the D3D12/Metal captures.
-4. **CI for the Web:** an Emscripten `ioquake3-eacp` job in `build.yml`.
+2. **CI (the user's scope, December 2026): one lane only**,
+   `.github/workflows/pages.yml`: on a push to `main` (or by hand) it builds the
+   Web Release on ubuntu-latest (emsdk 7.0.0) and deploys `build-web/site` to
+   GitHub Pages. No tests in CI. The desktop CI jobs (`build.yml`, deleted) and
+   the gate on Linux under lavapipe are **non-goals for now**; the gate stays a
+   by-hand check on the three boxes. To go live: enable Pages for the repository
+   with source "GitHub Actions", merge to `main`, push.
+3. **The Web** (Phase 7): **done** on `web-port` (Phase 7's "As built: the
+   Web"). Left: Safari 26+ (the page handles its quirks, never run: Safari's remote
+   automation is off on studio, see there), the player's own paks and the
+   Escape/pointer-lock flow by hand (headless Chrome has no pointer lock), the
+   archive.org fetch from the github.io origin once deployed, and the sun rays'
+   small brightness difference against Metal (see there).
 
 **Cleanup goals (December 2026, the user's list):**
 
@@ -439,7 +435,8 @@ noise and `tr_subs.c` carry over unchanged.
       cache and warm-up
   - Backend holes:
     - WebGPU: no occlusion queries, no `generateMipmaps`, no MSAA sampleable depth;
-      `Texture::read` works only under the JSPI pump (G14).
+      `Texture::read` cannot run inside a frame (a page cannot wait for the
+      GPU there), so the Web gate reads the canvas from JS instead (G14).
     - D3D12: `generateMipmaps` doesn't do sRGB formats.
   - Missing: **EDSL uniform arrays**. The README's `Array<T,N>` has no matching type.
     Bones workaround: `Uniform<InputBuffer>` + `read4` ×4 per matrix (G11).
@@ -1884,12 +1881,95 @@ About 103k lines deleted; the "unreferenced, delete later" list above is gone.
   `Info.plist.in`, ad hoc signed (as built below).
 - Linux on `linux` (Vulkan): **done** on Wayland (as built below); X11 is in the
   remaining work (top).
-- Emscripten through eacp's WebGPU host (dhewm3 has the recipe): **not
-  started** (configure stops with a `FATAL_ERROR`), remaining work step 3 (top).
-- CI: `build.yml`'s jobs build the eacp exe since the SDL build's removal (Phase
-  6), not run yet; the gate on Linux/lavapipe and a Web job **not started**,
-  remaining work steps 2 and 4.
+- Emscripten through eacp's WebGPU host (dhewm3 has the recipe): **done**
+  (`web-port`, "As built: the Web" below).
+- CI: one lane, the Web build deployed to GitHub Pages (`pages.yml`); the
+  desktop jobs (`build.yml`) are deleted and the lavapipe gate dropped, both
+  non-goals for now (remaining work step 2).
 - `ioq3ded` stays SDL-free and eacp-free throughout.
+
+**The Web: the user's decisions (December 2026).**
+
+- Game data: the Q3A demo is fetched from archive.org in the player's browser,
+  never hosted or redistributed; the page also takes the player's own
+  `pak0..pak8.pk3` (files, a `baseq3` folder, or a drop), kept in IndexedDB, with
+  a switch between the two and a control that clears everything.
+- Browsers: Chrome/Edge and desktop Safari 26+; iOS and touch are out of scope.
+- Every graphics feature stays: WebGPU's gaps are worked around in the renderer,
+  without an eacp change.
+- Dropped on the Web only: networking (`net_enabled 0`), VoIP, Mumble, curl.
+- CI is one lane: the Web build deployed to GitHub Pages.
+
+**As built: the Web** (`web-port`, from `c6be25a5`; emcc 7.0.0, eacp
+`43de65c4`, MakeASound pinned to `34a0241d`).
+
+- **Build.** The `if(EMSCRIPTEN)` block in `CMakeLists.txt` (wasm exceptions, no
+  module scanning, `EACP_WEB_SINGLE_FILE OFF`), `cmake/platforms/emscripten.cmake`
+  (no server, game libraries, curl, VoIP or Mumble) and `cmake/eacp_web.cmake`
+  (`eacp_web_executable`, an 8 MB stack, `code/eacp/web/Storage.js` as a pre-js,
+  the site laid out in `<build>/site`: `index.html`, `GameData.js`,
+  `ioquake3-eacp.js`, `.wasm`). The QVMs are embedded at `/baseq3/vm`
+  (`eacp_client_qvms.cmake`). The SDL shell (`code/web`) is gone. 0 warnings
+  (a clean build; the 2 it had, `fs_readCount`/`fs_loadCount`, were dead and are
+  removed). No threads, Asyncify or JSPI.
+- **The page** (`code/eacp/web/`, dhewm3's shape): the choice (the demo, with the
+  EULA's link; the player's own paks), the demo's download with a progress bar
+  (the engine fetches it, `GameData.cpp`, and reports through
+  `Module.qeacpGameDataStatus`), click to play, Full screen and Game data
+  buttons, `?clear=1`. eacp mounts IDBFS on `~/.local/share`; `Web.cpp` links
+  `~/.config` (q3config.cfg) and `~/.local/state` into it so all three persist.
+  `navigator.storage.persist()` is asked once (Safari's eviction).
+- **Input.** Pointer lock on a click (and whenever the game wants the mouse again);
+  the Escape that ends a lock is eaten by the browser, so a lock lost without a
+  trusted Escape in the last 500 ms sends the game a synthetic one (its menu).
+  Browser shortcuts are held back while the canvas has focus, and Keyboard Lock
+  is used in full screen (Chromium).
+- **Audio.** MakeASound's miniaudio Web Audio backend; the page resumes every
+  AudioContext on a gesture (Safari). dhewm3's fade-out through blocking loads
+  is `QEACP_Host_FadeOutSoundWhileBlocked` (a GainNode ramp; `CL_InitCGame`,
+  `SV_SpawnServer`, `vid_restart`).
+- **Mips (G14).** Where `supportsMipGeneration` refuses a format (all of them on
+  WebGPU), `QEacpR_GenerateMipmaps` builds the chain itself
+  (`generateMipsByPasses`): each level of each face is copied into a scratch
+  texture and drawn over the next by `DownsampleProgram`'s bilinear tap (a 2x2
+  box). Asked outside a frame, it runs as the next frame begins. Forced on
+  Metal for a check, the gate was 800/800 bit-identical to Metal's own
+  `generateMipmaps`.
+- **Flares and sun rays (G14).** Where there are no occlusion queries, or with
+  `r_flareGpuTest 1`, `RB_TestFlaresOnGpu` keeps the flares' depth test and
+  `RB_TestFlare`'s fade on the GPU (a 256-texel state, one texel per flare slot,
+  `FlareTestProgram`); `QEACP_PROGRAM_FLARE` draws each flare scaled by its
+  slot. Nothing is read back. The sun rays draw without their query: the sun's
+  quad is depth-tested, so the query only saved passes. With the queries
+  (desktops, default) nothing changes. `r_flares 1`, query against GPU: Metal
+  Vulkan and D3D12, worst max difference 1 over the 27 PNGs; `r_drawSunRays 1`,
+  query against none: Metal 795/800 identical (the query's frame of lag).
+- **MSAA.** `r_ext_framebuffer_multisample` becomes a count the device takes
+  (`RHI_GetSupportedSamples`; WebGPU has 1 and 4).
+- **Texture limit (G22).** `GL_MAX_TEXTURE_SIZE` is the page's device's
+  `maxTextureDimension2D` (16384 on studio's Chrome/Metal), 8192 with none.
+- **Gate on the Web.** `tr_gate.c` cannot read back inside a frame on the Web,
+  so it names the frame to the page (`Module.qeacpGateFrame`) and the backend
+  presents that frame without the gamma ramp; `regression/web/run.mjs` reads the
+  view's canvas in a microtask queued as the frame takes its texture (same task,
+  after the submit), hashes it as `tr_gate.c` does and writes every 30th PNG, so
+  `gate.sh compare --perceptual` takes the capture. Chrome/Metal on studio
+  against `cleanup-baseline-def`: 800 frames, 19 bit-identical, 27 PNGs, average
+  0.23% of pixels differing, worst mean 0.004. With `r_flares 1` the same.
+  With `r_drawSunRays 1`, the rays are a little brighter on the Web (worst mean
+  2.5 of 255 at frame 390, all one sign); not found yet.
+- **Smoke** (`run.mjs smoke`, headless Chrome, studio): the page's choice, the
+  demo, click to play, `+map q3dm1`: 60 fps, 0 WebGPU errors. Also run under
+  `/QuakeEACP/` from a clean build made with the CI's commands.
+- **Safari**: `run.mjs --browser safari` drives it through safaridriver; never
+  run, because remote automation is off on studio (Safari > Settings > Advanced >
+  "Show features for web developers", then Developer > "Allow remote
+  automation", and `safaridriver --enable` once).
+- **Native regressions:** default gate 800/800 identical on studio (Metal, vs
+  `cleanup-baseline-def`) and linux (Vulkan, vs `p5fb-vk-eacp-def`); 0 warnings
+  on both. Windows: 0 MSVC warnings on `win`, default gate 800/800 identical on
+  `win-desktop` (D3D12, vs `p5fi-eacp-def`), flares query against GPU worst max
+  difference 1.
 
 **As built: Linux/macOS bring-up (early Phase 7).** The Phase 4
 tree, with the null renderer, built against eacp `146b7640` and MakeASound
@@ -2085,7 +2165,7 @@ are not worked on; filing eacp issues is a non-goal.
 | G11 | **EDSL uniform arrays** | **workaround** (5c; README's `Array<T,N>` has no type) | bones (`MAX_GLSL_BONES`) | 5c: bone rows streamed per draw into a `Uniform<InputBuffer>`, `read4` ×3 per bone |
 | G12 | **EDSL per-vertex multi-stream and integer vertex attributes** | **workaround** (5c; per-vertex slot 0 only; extra slots per-instance only) | MD3 two-position lerp, IQM bone indexes | 5c: a storage side buffer per static vao indexed by `vertexId` (all MD3 frames; IQM indexes and weights as floats) |
 | G13 | **8-slot codegen texture budget** shared with samplers; baked sampling has no anisotropy/mip-filter choice | **no-goal**; open, within budget | `lightall` (7 bundles; 5f-B: 7 textures of 8 with the cube) | Share samplers across textures; fixed sampling per family |
-| G14 | **WebGPU**: no occlusion queries, no GPU mip generation | **open**, remaining work step 3 (the Web) | flares, sun rays, cubemap mips on the web | CPU mips / skip on web |
+| G14 | **WebGPU**: no occlusion queries, no GPU mip generation, no readback inside a frame | **worked around** in the renderer (`web-port`), no eacp change | flares, sun rays, mips (cubemaps too), gate captures | mips by render passes (`generateMipsByPasses`, bit-identical to Metal's `generateMipmaps` over the gate); flares' depth test and fade on the GPU (`r_flareGpuTest`); sun rays without their query; gate frames read from the canvas in JS |
 | G15 | **D3D12 override-constant recompile**: each distinct override value set is a run-time FXC compile; precompiled DXBC covers defaults only | **no-goal**; avoided (uniforms) | any `overrideConstant` changed at run time | Uniforms instead (§4) |
 | G16 | **No uncapped `GPUView` update mode**: `update` runs at most once per display refresh (found in Phase 4) | **no-goal** (performance) | `timedemo` is capped at the display rate (32 Hz on `win-desktop`, through its remote display adapter); the eacp gate and benchmarks need it uncapped | None while each `Com_Frame` is tied to a present: needs an uncapped mode (present without vsync, update as fast as possible) |
 | G17 | **`KeyCode` gaps** (found in Phase 4) | **no-goal**; open: no Insert, Pause, PrintScreen, ScrollLock, NumLock, F13–F15 or Menu; keypad Enter arrives as Return on Windows | binds on those keys; `K_KP_ENTER` | None |
@@ -2093,7 +2173,7 @@ are not worked on; filing eacp issues is a non-goal.
 | G19 | **`WM_SYSKEYDOWN` goes to `DefWindowProc`** on Windows (found in Phase 4) | **open**, not tested (remaining work step 1): a lone Alt or F10 may open the window's system menu and take the keys | Alt and F10 binds | Handle `WM_SYSKEYDOWN`/`WM_SYSKEYUP` as key events and swallow them (keeping Alt+F4) |
 | G20 | **`quake3://` protocol handler on macOS** (found in early Phase 7). The SDL client gets the URL through `SDL_DROPFILE` (`sdl_input.c`) and declares `CFBundleURLTypes` in `Info.plist.in`. The eacp app has neither, and it is not checked whether eacp exposes an open-URL (Apple event) callback | **no-goal**; open | connect-to-server links on macOS. `--uri` on the command line (Windows/Linux) still works through `sys_main.c` | Add `CFBundleURLTypes` with `eacp_append_plist_xml`, and route eacp's open-URL event (if there is one, else file it) to `Sys_ParseProtocolUri` |
 | G21 | **A `Frame` exists only inside `GPUView::render`** (found in 5a) | **workaround** | the engine frame has to run inside `render`, so whatever steps the engine without a render (Phase 7's macOS/Wayland fallback timer) has no frame to draw into | 5a runs `QEACP_Frame` in `render`. The fallback timer calls `View::stepWithoutFrame`, whose draws the backend drops (no frame open: no pass, no present, no readback); uploads still land. Run on Linux. Or eacp could let an app begin a `Frame` on demand |
-| G22 | **No device limits query** for the largest texture size (found in 5a) | **open** on the Web only (WebGPU's default limit is 8192), remaining work step 3 | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded (the D3D12 and Metal floor on desktop) |
+| G22 | **No device limits query** for the largest texture size (found in 5a) | **worked around** on the Web: the page's device's `maxTextureDimension2D` (eacp's WebGPU.js asks for the adapter's highest limits; 16384 on studio's Chrome), 8192 without one | `glConfig.maxTextureSize`, which decides when images are scaled down | 16384 hard-coded on the desktops (the D3D12 and Metal floor) |
 | G23 | **Every GL texture becomes RGBA8 on the CPU** (found in 5a) | **workaround**, partly closed in 5d: `GL_RGBA16F`/`GL_RGB16F` are `RGBA16Float` and `GL_R32F` `R32Float`; the RHI still converts `GL_RGB`/`GL_LUMINANCE`/`GL_ALPHA` sources and the internal-format swizzles into RGBA8 before upload, and `GL_RGBA16` (HDR `.hdr` lightmaps, absent from retail data) to RGBA8 | memory, and 16-bit images | Map `GL_R8`/`GL_RG8`/`GL_RGBA16` to eacp formats when content needs them |
 | G24 | **Linux `GPUView`: stopping continuous mode from inside `update()` is a use-after-free** (found integrating 5a with Phase 7) | **workaround** | `setContinuous(false)` reassigns `stampedTick`, the `DisplayLink::timedTick` closure that is running `update()`; the closure (and the `this` it captured) is freed, and the tick's `render()` goes through it. `View::quitIfEngineHas` did this on the engine's quit: SIGSEGV in `GPUView::Native::render`, caught by ioq3's handler, exit code 2 (3 of 3 menu runs) | The view no longer stops continuous mode on quit (`render` does nothing once quitting, and `Apps::quit` ends the loop). eacp: defer the reassignment, or keep a copy of the callback while it runs |
 | G30 | **A texture with `mipLevels` and null pixels is silently invalid** (found in 5b) | **workaround** | the pixel-pointer `Texture` constructor refuses `mipLevels` with no pixels (documented: "a texture only the CPU fills, there being no chain to take") and gives an invalid texture with no message; 5a made every mipmapped image that way, and they all drew white | Create from an empty `TextureSubresource` span (`Device::makeTextureFromSubresources`' shape) and upload each level with `updateSubresource`. eacp: say so in a debug message, or accept null pixels with `mipLevels` as "uploaded later" |
