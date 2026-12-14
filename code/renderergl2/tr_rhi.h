@@ -252,6 +252,10 @@ Rows come back bottom-up and tightly packed.
 
 void		RHI_ReadPixels( int x, int y, int width, int height, GLenum format, GLenum type, void *data );
 
+// Whether RHI_ReadPixels reads the GPU from where it is called (not in the
+// Web's animation frame, where it gives zeros).
+qboolean	RHI_SupportsReadback( void );
+
 void		RHI_CreateQueries( int count, GLuint *queries );
 void		RHI_DeleteQueries( int count, GLuint *queries );
 void		RHI_BeginOcclusionQuery( GLuint query );

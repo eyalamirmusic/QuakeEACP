@@ -2572,11 +2572,20 @@ extern "C" void QEacpR_Submit(void)
         backend.frame->flush();
 }
 
+extern "C" int QEacpR_SupportsReadback(void)
+{
+    return Device::shared().supportsReadback() ? 1 : 0;
+}
+
 extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba)
 {
     BoundTarget target;
 
     if (!backend.frame || width <= 0 || height <= 0 || !boundTarget(target))
+        return 0;
+
+    // the Web's frame: eacp would leave the bytes as they were
+    if (!QEacpR_SupportsReadback())
         return 0;
 
     if (x < 0 || y < 0 || x + width > target.width || y + height > target.height)

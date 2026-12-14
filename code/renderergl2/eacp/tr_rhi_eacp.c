@@ -3125,6 +3125,11 @@ READBACK AND QUERIES
 ====================================================================
 */
 
+qboolean RHI_SupportsReadback( void )
+{
+	return QEacpR_SupportsReadback() ? qtrue : qfalse;
+}
+
 void RHI_ReadPixels( int x, int y, int width, int height, GLenum format, GLenum type, void *data )
 {
 	const int count = width * height;
