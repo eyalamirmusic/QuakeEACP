@@ -473,7 +473,9 @@ void	QEacpR_Submit( void );
    rgba receives width x height RGBA8 pixels, bottom row first (GL's order),
    tightly packed; a float target is clamped to [0, 1] and rounded, as GL
    converts it. Returns 0 if there is nothing to read (no frame, no target).
-   Blocks on the GPU. */
+   Blocks on the GPU. A cube face bound (QEacpR_BindCubeFace, exportCubemaps)
+   is read from its level 0, its texel row 0 first, as GL reads a face
+   attached to an FBO. */
 int		QEacpR_ReadPixels( int x, int y, int width, int height, void *rgba );
 
 /*
@@ -575,6 +577,13 @@ void	QEacpR_BindCubeFace( unsigned int cube, int face );
    0); nearest, and where the box leaves the bound target (GL leaves those
    texels undefined) the target's edge. Leaves the binding as it was. */
 void	QEacpR_CopyToCubeFace( unsigned int cube, int face, int x, int y, int width, int height );
+
+/* glTexSubImage2D of GL_TEXTURE_CUBE_MAP_POSITIVE_X + face: pixels (in the
+   cube's format, as QEacpR_TextureUpload takes them) into level `level` of
+   face `face` of cube target `cube`, texel row 0 first, as GL's (a DDS from
+   cubemaps/). */
+void	QEacpR_TextureUploadFace( unsigned int cube, int face, int level, int x, int y, int width, int height,
+			const void *pixels );
 
 /* Counters for r_speeds-like diagnostics: draws, pipelines and program
    variants built, static geometry bytes on the GPU. */

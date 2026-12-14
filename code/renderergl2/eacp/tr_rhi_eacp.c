@@ -277,7 +277,8 @@ static struct {
 	int				cubeFaceDraws;
 	int				cubeMapDraws;		// lightall draws reading a cube
 	int				cubeFaceCopies;		// RB_CapShadowMap's copies into the shadow cubes
-	qboolean		warnedCubeUpload;
+	int				cubeFaceUploads;	// a DDS cube's faces and levels (R_LoadCubemaps)
+	int				cubeFaceReads;		// exportCubemaps' reads of a face
 } eacp;
 
 /*
@@ -441,6 +442,8 @@ void RHI_PrintMemInfo( void )
 		eacp.queriesRecorded );
 	ri.Printf( PRINT_ALL, "eacp: %d draws into cube faces, %d lightall draws reading a cubemap, %d copies into "
 		"shadow cube faces (5f-B)\n", eacp.cubeFaceDraws, eacp.cubeMapDraws, eacp.cubeFaceCopies );
+	ri.Printf( PRINT_ALL, "eacp: %d cube face uploads (DDS cubemaps), %d cube face reads (exportCubemaps)\n",
+		eacp.cubeFaceUploads, eacp.cubeFaceReads );
 }
 
 /*
@@ -1100,16 +1103,20 @@ void RHI_TextureSubImage2D( GLuint texture, GLenum target, int level, int x, int
 	if ( !t || !data || width <= 0 || height <= 0 || !EacpTextureTarget( t, target ) )
 		return;
 
-	// 5f-B: cubes are filled on the GPU (views, face copies, mips); a cube
-	// with pixels is a DDS from cubemaps/ (R_LoadCubemaps), which is
-	// compressed (RHI_CompressedTextureSubImage2D) on every map we have
+	// A cube with pixels is a DDS from cubemaps/ (R_LoadCubemaps; what
+	// exportCubemaps writes is RGBA8), uploaded face by face and level by
+	// level as the file has them. The cube is made with its depth planes, as
+	// a cube drawn into is: exportCubemaps binds its faces as an FBO's, which
+	// would otherwise make it again, empty (EacpCubeEnsure).
 	if ( t->cube )
 	{
-		if ( !eacp.warnedCubeUpload )
-		{
-			ri.Printf( PRINT_WARNING, "eacp: uploading pixels into a cube map is not supported\n" );
-			eacp.warnedCubeUpload = qtrue;
-		}
+		if ( target == GL_TEXTURE_2D || !EacpCubeEnsure( texture, qtrue ) || level >= t->levels )
+			return;
+
+		rgba = EacpConvertPixels( t->internalFormat, dataFormat, dataType, width, height, data );
+		rgba = EacpToFormat( t->format, rgba, width * height );
+		QEacpR_TextureUploadFace( texture, target - GL_TEXTURE_CUBE_MAP_POSITIVE_X, level, x, y, width, height, rgba );
+		eacp.cubeFaceUploads++;
 		return;
 	}
 
@@ -1161,6 +1168,13 @@ void RHI_GenerateMipmaps( GLuint texture, GLenum target )
 	// face's chain from its own level 0
 	if ( !t || !t->defined || t->levels < 2 )
 		return;
+
+	// A DDS cube with fewer levels than its chain (exportCubemaps writes level
+	// 0 alone): RawImage_UploadTexture asks after each face, naming the face,
+	// which GL refuses. The cube's chain is built after its last face, from
+	// all six, as RB_DrawSurfs builds a drawn cube's after each face.
+	if ( t->cube && target == GL_TEXTURE_CUBE_MAP_NEGATIVE_Z )
+		target = GL_TEXTURE_CUBE_MAP;
 
 	if ( ( target == GL_TEXTURE_CUBE_MAP ) != ( t->cube != qfalse ) )
 		return;
@@ -3124,6 +3138,8 @@ void RHI_ReadPixels( int x, int y, int width, int height, GLenum format, GLenum 
 
 	if ( !QEacpR_ReadPixels( x, y, width, height, rgba ) )
 		Com_Memset( rgba, 0, count * 4 );
+	else if ( eacp.boundFace >= 0 )
+		eacp.cubeFaceReads++;
 
 	if ( format == GL_RGBA )
 	{

@@ -1631,6 +1631,35 @@ extern "C" void
     slot.needsClear = false;
 }
 
+extern "C" void QEacpR_TextureUploadFace(
+    unsigned int cube, int face, int level, int x, int y, int width, int height, const void* pixels)
+{
+    if (face < 0 || face > 5 || width <= 0 || height <= 0 || !pixels)
+        return;
+
+    if (cube >= backend.textures.size() || !backend.textures[cube].texture
+        || !backend.textures[cube].cube)
+        return;
+
+    auto& slot = backend.textures[cube];
+
+    if (level >= slot.levels)
+        return;
+
+    // the face's slice, eacp's face order being GL's, its row 0 GL's texel
+    // row 0 (as a draw into the face leaves it)
+    auto region = TextureRegion {};
+    region.level = level;
+    region.slice = face;
+    region.origin = TextureOrigin {x, y, 0};
+    region.size = TextureExtent {width, height, 1};
+
+    slot.texture->updateSubresource(region, pixels);
+
+    // a cube given contents is not cleared by a pass into one of its faces
+    slot.needsClear = false;
+}
+
 extern "C" void QEacpR_BlitTarget(unsigned int src,
                                   const int srcBox[4],
                                   unsigned int dstColor,
@@ -2511,8 +2540,7 @@ extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba
 {
     BoundTarget target;
 
-    // 5f-B: not a cube face (exportCubemaps): Texture::read takes no slice
-    if (!backend.frame || width <= 0 || height <= 0 || !boundTarget(target) || target.slice >= 0)
+    if (!backend.frame || width <= 0 || height <= 0 || !boundTarget(target))
         return 0;
 
     if (x < 0 || y < 0 || x + width > target.width || y + height > target.height)
@@ -2524,10 +2552,28 @@ extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba
         backend.boundColor == 0 ? -1 : backend.textures[backend.boundColor].format;
     const int texelBytes = format == QEACP_FORMAT_RGBA16F ? 8 : 4;
 
+    // a 2D target's eacp row 0 is GL's top row; a cube face's is GL's texel
+    // row 0 (draws into a face are flipped to make it so), which is the first
+    // row GL reads out of a face (exportCubemaps)
+    const bool face = target.slice >= 0;
+
     std::vector<std::uint8_t> texels((std::size_t) width * height * texelBytes);
-    target.texture->read(toTarget(GLRect {x, y, width, height, true}, target.height),
-                         texels.data(),
-                         width * texelBytes);
+
+    if (face)
+    {
+        auto region = TextureRegion {};
+        region.slice = target.slice;
+        region.origin = TextureOrigin {x, y, 0};
+        region.size = TextureExtent {width, height, 1};
+        region.bytesPerRow = width * texelBytes;
+        target.texture->readSubresource(region, texels.data());
+    }
+    else
+    {
+        target.texture->read(toTarget(GLRect {x, y, width, height, true}, target.height),
+                             texels.data(),
+                             width * texelBytes);
+    }
 
     // glReadPixels of a float or normalised colour into bytes: clamped, scaled
     // and rounded
@@ -2537,12 +2583,14 @@ extern "C" int QEacpR_ReadPixels(int x, int y, int width, int height, void* rgba
         return (std::uint8_t) std::lround(value * 255.f);
     };
 
-    // eacp's rows top-down, GL's bottom-up, in RGBA
+    // eacp's rows top-down, GL's bottom-up (a face's both from texel row 0),
+    // in RGBA
     auto* out = static_cast<std::uint8_t*>(rgba);
 
     for (int row = 0; row < height; row++)
     {
-        const auto* src = texels.data() + (std::size_t) (height - 1 - row) * width * texelBytes;
+        const int srcRow = face ? row : height - 1 - row;
+        const auto* src = texels.data() + (std::size_t) srcRow * width * texelBytes;
         auto* dst = out + (std::size_t) row * width * 4;
 
         for (int i = 0; i < width; i++)
