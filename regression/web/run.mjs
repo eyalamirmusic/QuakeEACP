@@ -32,7 +32,8 @@
 //   --profile <name>    gate: default or showcase, as gate.sh
 //   --set <cvar=value>  gate, scene: one more set line for the autoexec
 //                       (repeatable)
-//   --scene <name>      scene: regression/scenes/<name>.cfg
+//   --scene <name>      scene: regression/scenes/<name>.cfg, or a .cfg file's
+//                       path
 //   --assets <dir>      gate, scene: files put in demoq3 before main()
 //                       (gate.sh scene's --assets)
 //   --size <WxH>        the window (gate, scene: 640x480; otherwise 1280x720)
@@ -122,7 +123,11 @@ function parse(argv)
             case '--map': options.map = value(); break;
             case '--profile': options.profile = value(); break;
             case '--set': options.sets.push(value()); break;
-            case '--scene': options.scene = value(); break;
+            case '--scene':
+                options.scene = value();
+                options.sceneFile = options.scene.endsWith('.cfg') ? path.resolve(options.scene)
+                                                                   : path.join(scenes, `${options.scene}.cfg`);
+                break;
             case '--assets': options.assets = path.resolve(value()); break;
             case '--size': options.size = value(); break;
             case '--timeout': options.timeout = Number(value()); break;
@@ -140,8 +145,8 @@ function parse(argv)
         die('--data must be the demo\'s pak0.pk3');
     if (!profiles[options.profile])
         die(`unknown profile ${options.profile}`);
-    if (options.mode === 'scene' && !fs.existsSync(path.join(scenes, `${options.scene}.cfg`)))
-        die(`scene needs --scene <name>, one of regression/scenes/<name>.cfg`);
+    if (options.mode === 'scene' && !(options.sceneFile && fs.existsSync(options.sceneFile)))
+        die('scene needs --scene <name> (regression/scenes/<name>.cfg) or --scene <file.cfg>');
     if (options.assets && !fs.statSync(options.assets, {throwIfNoEntry: false})?.isDirectory())
         die('--assets must be a directory');
 
@@ -559,7 +564,7 @@ function harnessScript(options)
     {
         // gate.sh's do_scene: comments and blank lines dropped, @CAPTURE@
         // the Web's capture (any non-empty r_gateCapture)
-        const scene = fs.readFileSync(path.join(scenes, `${options.scene}.cfg`), 'utf8').replace(/\r/g, '')
+        const scene = fs.readFileSync(options.sceneFile, 'utf8').replace(/\r/g, '')
                           .split('\n').filter(l => !/^\s*(\/\/|$)/.test(l))
                           .map(l => l.replaceAll('@CAPTURE@', 'web')).join('\n') + '\n';
         const autoexec = [...sceneState, ...sets].join('\n') + '\n';
