@@ -24,6 +24,11 @@ unset(_QEACP_C_LANGS)
 # that rely on the compiler not optimising them away, so disable it
 add_compile_options(-fno-strict-aliasing)
 
+# Apple clang still puts tentative definitions in common blocks, which ld64
+# aligns to 32K when large (cmd_text_buf, gvm...) and then warns that it
+# reduces that to the 16K segment alignment; GCC 10+ defaults to this already
+add_compile_options("$<$<COMPILE_LANGUAGE:C,OBJC>:-fno-common>")
+
 # This is necessary to hide all symbols unless explicitly exported
 # via the Q_EXPORT macro
 add_compile_options(-fvisibility=hidden)

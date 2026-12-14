@@ -554,11 +554,6 @@ TextureFormat textureFormatOf(int format)
     }
 }
 
-int bytesPerTexel(int format)
-{
-    return format == QEACP_FORMAT_RGBA16F ? 8 : 4;
-}
-
 // pipelineKey's target bits: 0 is the frame target (BGRA8), then the
 // QEACP_FORMAT_*s, and log2 of the sample count above them
 int targetSignature(int format, int samples)
