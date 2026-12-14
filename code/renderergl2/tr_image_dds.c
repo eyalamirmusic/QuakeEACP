@@ -74,6 +74,10 @@ ddsHeader_t;
 // caps2:
 #define DDSCAPS2_CUBEMAP 0xFE00
 #define DDSCAPS2_VOLUME  0x200000
+#define DDSCAPS2_CUBEMAP_FLAG 0x200	// the cube bit alone (DDSCAPS2_CUBEMAP is it with all six faces)
+
+// ddsHeaderDxt10_t::miscFlags:
+#define DDS_RESOURCE_MISC_TEXTURECUBE 0x4
 
 typedef struct ddsHeaderDxt10_s
 {
@@ -213,6 +217,43 @@ typedef enum DXGI_FORMAT {
                          (((ui32_t)((x)[3])) << 24) )
 
 
+// The bytes of one w x h level of a DDS in picFormat (one of R_LoadDDS's):
+// 8 or 16 bytes a 4x4 block, 4 a texel uncompressed; 0 for none of those.
+static int R_DDSLevelBytes(GLenum picFormat, int width, int height)
+{
+	int blocks = ((width + 3) / 4) * ((height + 3) / 4);
+
+	switch (picFormat)
+	{
+		case GL_COMPRESSED_RGB_S3TC_DXT1_EXT:
+		case GL_COMPRESSED_SRGB_S3TC_DXT1_EXT:
+		case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
+		case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT:
+		case GL_COMPRESSED_RED_RGTC1:
+		case GL_COMPRESSED_SIGNED_RED_RGTC1:
+			return blocks * 8;
+
+		case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
+		case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT:
+		case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
+		case GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT:
+		case GL_COMPRESSED_RG_RGTC2:
+		case GL_COMPRESSED_SIGNED_RG_RGTC2:
+		case GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_ARB:
+		case GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT_ARB:
+		case GL_COMPRESSED_RGBA_BPTC_UNORM_ARB:
+		case GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_ARB:
+			return blocks * 16;
+
+		case GL_RGBA8:
+		case GL_SRGB8_ALPHA8_EXT:
+			return width * height * 4;
+
+		default:
+			return 0;
+	}
+}
+
 void R_LoadDDS ( const char *filename, byte **pic, int *width, int *height, GLenum *picFormat, int *numMips )
 {
 	union {
@@ -305,8 +346,9 @@ void R_LoadDDS ( const char *filename, byte **pic, int *width, int *height, GLen
 			*numMips = 1;
 	}
 
-	// FIXME: handle cube map
-	//if ((ddsHeader->caps2 & DDSCAPS2_CUBEMAP) == DDSCAPS2_CUBEMAP)
+	// A cube map's six faces follow one another, each with its chain: the
+	// caller knows it asked for a cube (R_LoadCubemaps), so only the level
+	// count below takes the faces into account.
 
 	//
 	// Convert DXGI format/FourCC into OpenGL format
@@ -444,6 +486,51 @@ void R_LoadDDS ( const char *filename, byte **pic, int *width, int *height, GLen
 			ri.FS_FreeFile(buffer.v);
 			return;
 		}
+	}
+
+	//
+	// Keep the levels the data holds: a chain cut short in the file (a mip
+	// count of 0, more levels than the size has, or data that ends early)
+	// is the levels it has, every face's (a cube's six are one after the
+	// other, each with its chain), and a file without even level 0 is refused
+	//
+	{
+		int faces = ((ddsHeader->caps2 & DDSCAPS2_CUBEMAP_FLAG)
+			|| (ddsHeaderDxt10 && (ddsHeaderDxt10->miscFlags & DDS_RESOURCE_MISC_TEXTURECUBE))) ? 6 : 1;
+		int wanted = (numMips && *numMips > 1) ? *numMips : 1;
+		int w = ddsHeader->width, h = ddsHeader->height;
+		int levels = 0, chainBytes = 0;
+
+		while (levels < wanted && w > 0 && h > 0)
+		{
+			int levelBytes = R_DDSLevelBytes(*picFormat, w, h);
+
+			if (levelBytes <= 0 || chainBytes + levelBytes > len / faces)
+				break;
+
+			chainBytes += levelBytes;
+			levels++;
+
+			if (w == 1 && h == 1)
+				break;
+
+			w = MAX(1, w >> 1);
+			h = MAX(1, h >> 1);
+		}
+
+		if (!levels)
+		{
+			ri.Printf(PRINT_ALL, "DDS File %s is too small for its %dx%d%s.\n", filename, ddsHeader->width,
+				ddsHeader->height, faces == 6 ? " cube" : "");
+			ri.FS_FreeFile(buffer.v);
+			return;
+		}
+
+		if (levels < wanted)
+			ri.Printf(PRINT_DEVELOPER, "DDS File %s names %d mip levels and holds %d.\n", filename, wanted, levels);
+
+		if (numMips)
+			*numMips = levels;
 	}
 
 	*pic = ri.Malloc(len);

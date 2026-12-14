@@ -505,16 +505,40 @@ on it, as its contents are otherwise undefined.
 Rectangles and boxes are GL's (origin bottom-left) as everywhere in this
 file. Pixels move in the texture's format: 4 bytes for RGBA8, 8 (half floats)
 for RGBA16F, 4 (a float) for R32F.
+
+The block-compressed formats (a DDS's blocks, kept as they are: BC1-BC7, by
+their D3D names) are sampled only, never targets: their "pixels" are the
+level's 4x4 blocks, tightly packed, block row 0 first, 8 bytes a block for
+BC1 and BC4, 16 for the rest; an upload covers whole blocks or runs to the
+level's edge. The sRGB DDS formats are kept in their linear twins, as an sRGB
+RGBA8 image is kept in RGBA8 (G23).
 -----------------------------------------------------------------------------
 */
 enum {
 	QEACP_FORMAT_RGBA8,
 	QEACP_FORMAT_RGBA16F,
-	QEACP_FORMAT_R32F
+	QEACP_FORMAT_R32F,
+	QEACP_FORMAT_BC1,		/* DXT1, with its one-bit alpha */
+	QEACP_FORMAT_BC2,		/* DXT3 */
+	QEACP_FORMAT_BC3,		/* DXT5 */
+	QEACP_FORMAT_BC4,		/* RGTC1, sampled (r, 0, 0, 1) */
+	QEACP_FORMAT_BC4S,
+	QEACP_FORMAT_BC5,		/* RGTC2, sampled (r, g, 0, 1) */
+	QEACP_FORMAT_BC5S,
+	QEACP_FORMAT_BC6H,		/* BPTC unsigned float */
+	QEACP_FORMAT_BC7		/* BPTC unorm */
 };
 
-/* QEacpR_TextureDefine in a format of the list above. */
+/* QEacpR_TextureDefine in a format of the list above. A block-compressed
+   texture of more than one level is created with every level for the uploads
+   to fill (eacp builds no chain of blocks). */
 void	QEacpR_TextureDefineFormat( unsigned int id, int width, int height, int levels, int format );
+
+/* Whether a texture of `format` (QEACP_FORMAT_*) can be created and sampled on
+   this device: always for the uncompressed ones; for the block-compressed ones
+   Device::supportsTextureFormat (WebGPU's texture-compression-bc, Vulkan's
+   textureCompressionBC). */
+int		QEacpR_SupportsFormat( int format );
 
 /* (Re)creates texture `id` as a render target with a depth plane, of
    `samples` samples (1 for none: a multisampled target resolves into itself
@@ -575,7 +599,9 @@ and sampling it with GL's directions reads what GL reads.
 
 /* (Re)creates texture `id` as a cube render target of `levels` mip levels
    (filled by QEacpR_GenerateMipmaps), with a depth plane per face when
-   `depth` is set. */
+   `depth` is set. A block-compressed cube (a DDS's) is no target and has no
+   depth plane: its faces and levels are what QEacpR_TextureUploadFace puts in
+   them. */
 void	QEacpR_TextureDefineCube( unsigned int id, int size, int levels, int format, int depth );
 
 /* glBindFramebuffer of an FBO whose colour attachment is face `face` of cube
@@ -591,9 +617,9 @@ void	QEacpR_BindCubeFace( unsigned int cube, int face );
 void	QEacpR_CopyToCubeFace( unsigned int cube, int face, int x, int y, int width, int height );
 
 /* glTexSubImage2D of GL_TEXTURE_CUBE_MAP_POSITIVE_X + face: pixels (in the
-   cube's format, as QEacpR_TextureUpload takes them) into level `level` of
-   face `face` of cube target `cube`, texel row 0 first, as GL's (a DDS from
-   cubemaps/). */
+   cube's format, as QEacpR_TextureUpload takes them; blocks for a compressed
+   one) into level `level` of face `face` of cube target `cube`, texel row 0
+   first, as GL's (a DDS from cubemaps/). */
 void	QEacpR_TextureUploadFace( unsigned int cube, int face, int level, int x, int y, int width, int height,
 			const void *pixels );
 

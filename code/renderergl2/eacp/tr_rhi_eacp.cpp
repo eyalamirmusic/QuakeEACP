@@ -588,6 +588,15 @@ TextureFormat textureFormatOf(int format)
     {
         case QEACP_FORMAT_RGBA16F: return TextureFormat::RGBA16Float;
         case QEACP_FORMAT_R32F: return TextureFormat::R32Float;
+        case QEACP_FORMAT_BC1: return TextureFormat::BC1RGBA;
+        case QEACP_FORMAT_BC2: return TextureFormat::BC2RGBA;
+        case QEACP_FORMAT_BC3: return TextureFormat::BC3RGBA;
+        case QEACP_FORMAT_BC4: return TextureFormat::BC4RUnorm;
+        case QEACP_FORMAT_BC4S: return TextureFormat::BC4RSnorm;
+        case QEACP_FORMAT_BC5: return TextureFormat::BC5RGUnorm;
+        case QEACP_FORMAT_BC5S: return TextureFormat::BC5RGSnorm;
+        case QEACP_FORMAT_BC6H: return TextureFormat::BC6HRGBUfloat;
+        case QEACP_FORMAT_BC7: return TextureFormat::BC7RGBA;
         default: return TextureFormat::RGBA8Unorm;
     }
 }
@@ -1342,6 +1351,16 @@ extern "C" int QEacpR_MaxTextureSize(void)
 #endif
 }
 
+extern "C" int QEacpR_SupportsFormat(int format)
+{
+    const auto textureFormat = textureFormatOf(format);
+
+    if (!isCompressedFormat(textureFormat))
+        return 1;
+
+    return Device::shared().supportsTextureFormat(textureFormat) ? 1 : 0;
+}
+
 extern "C" void QEacpR_SetTargetSize(int width, int height)
 {
     backend.wantedWidth = width;
@@ -1370,9 +1389,10 @@ extern "C" void
     descriptor.format = textureFormatOf(format);
     descriptor.mipLevels = levels > 1 ? levels : 0;
 
-    // a chain the GPU builds by passes (generateMipsByPasses) is drawn into
-    descriptor.renderTarget =
-        levels > 1 && !Device::shared().supportsMipGeneration(descriptor.format);
+    // a chain the GPU builds by passes (generateMipsByPasses) is drawn into;
+    // a compressed one is a DDS's, every level uploaded, and can be no target
+    descriptor.renderTarget = levels > 1 && !isCompressedFormat(descriptor.format)
+                              && !Device::shared().supportsMipGeneration(descriptor.format);
 
     auto& slot = backend.textures[id];
     slot = TextureSlot {};
@@ -1381,8 +1401,9 @@ extern "C" void
     // The engine uploads every level itself (RHI_TexSubImage per level, the
     // CPU's mips). With mipLevels the pixel-pointer constructor refuses null
     // pixels (a chain only the CPU fills, and none given), so a mipmapped
-    // texture is made from no subresources: every level left to the uploads.
-    if (levels > 1)
+    // texture is made from no subresources: every level left to the uploads,
+    // as a compressed one's level is (a DDS's blocks).
+    if (levels > 1 || isCompressedFormat(descriptor.format))
         slot.texture = std::make_unique<Texture>(
             Device::shared(), descriptor, std::span<const TextureSubresource> {});
     else
@@ -1494,36 +1515,46 @@ extern "C" void
     if (id == backend.boundColor || id == backend.boundDepth)
         endPass();
 
+    // a compressed cube is a DDS's: sampled only, every face's levels uploaded
+    const bool compressed = isCompressedFormat(textureFormatOf(format));
+
     auto descriptor = TextureDescriptor {};
     descriptor.width = size;
     descriptor.height = size;
     descriptor.format = textureFormatOf(format);
     descriptor.cube = true;
-    descriptor.renderTarget = true;
-    descriptor.depth = depth != 0;
+    descriptor.renderTarget = !compressed;
+    descriptor.depth = depth != 0 && !compressed;
     descriptor.mipLevels = levels > 1 ? levels : 0;
 
     auto& slot = backend.textures[id];
     slot = TextureSlot {};
     slot.format = format;
     slot.cube = true;
-    slot.cubeDepth = depth != 0;
+    slot.cubeDepth = descriptor.depth;
     slot.levels = levels > 1 ? levels : 1;
 
-    // every level is the GPU's: the faces' passes and generateMipmaps
-    if (levels > 1)
+    // every level is the GPU's (the faces' passes and generateMipmaps) or
+    // the uploads' (QEacpR_TextureUploadFace)
+    if (levels > 1 || compressed)
         slot.texture = std::make_unique<Texture>(
             Device::shared(), descriptor, std::span<const TextureSubresource> {});
     else
         slot.texture = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
 
-    if (!slot.texture->isValid() || !slot.texture->isCube() || !slot.texture->isRenderTarget())
+    if (!slot.texture->isValid() || !slot.texture->isCube()
+        || slot.texture->isRenderTarget() == compressed)
         slot = TextureSlot {};
 }
 
 extern "C" void QEacpR_BindCubeFace(unsigned int cube, int face)
 {
     if (cube == backend.boundColor && backend.boundDepth == 0 && face == backend.boundFace)
+        return;
+
+    // a compressed cube (a DDS's) is no target
+    if (cube < backend.textures.size() && backend.textures[cube].texture
+        && !backend.textures[cube].texture->isRenderTarget())
         return;
 
     endPass();
@@ -2020,6 +2051,10 @@ extern "C" void QEacpR_GenerateMipmaps(unsigned int id)
         return;
 
     auto& texture = *backend.textures[id].texture;
+
+    // blocks have no average: a DDS's chain is the file's
+    if (isCompressedFormat(texture.format()))
+        return;
 
     if (mipsByPasses(texture))
     {

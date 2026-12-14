@@ -137,6 +137,17 @@ void		RHI_CompressedTextureSubImage2D( GLuint texture, GLenum target, int level,
 				int width, int height, GLenum format, int size, const void *data );
 void		RHI_GenerateMipmaps( GLuint texture, GLenum target );
 
+// What a compressed image (a DDS's blocks, compressed format `format`: faces
+// of numMips levels each, one after the other) is created as: `format`, its
+// blocks kept as they are, sampled as the file has them (a chain the backend
+// cannot build, so the caller drops IMGFLAG_MIPMAP if wantMips and the file's
+// chain is short, as upstream does); GL_RGBA8, the blocks decoded as they are
+// uploaded (RHI_CompressedTextureSubImage2D into the RGBA8 texture), so a
+// short chain is completed as an RGBA8 image's is (RHI_GenerateMipmaps); or
+// 0, neither. wantMips: the image is mipmapped and the file's chain short.
+GLenum		RHI_CompressedImageFormat( GLenum format, const void *data, int width, int height,
+				int numMips, int faces, qboolean wantMips );
+
 // copy a rectangle of the current framebuffer into a texture
 void		RHI_CopyFramebufferToTexture( GLuint texture, GLenum target, int level,
 				int dstX, int dstY, int srcX, int srcY, int width, int height );
