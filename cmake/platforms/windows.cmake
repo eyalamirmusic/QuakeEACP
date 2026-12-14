@@ -33,12 +33,10 @@ set_source_files_properties(${SOURCE_DIR}/sys/win_resource.rc
     PROPERTIES COMPILE_DEFINITIONS WINDOWS_ICON_PATH="${WINDOWS_ICON_PATH}")
 
 if(MSVC)
-    # We have our own manifest, disable auto creation
+    # ioq3ded has our own manifest (win_resource.rc), disable auto creation.
+    # The eacp client leaves the .rc out and keeps the linker's.
     list(APPEND SERVER_LINK_OPTIONS "/MANIFEST:NO")
-    list(APPEND CLIENT_LINK_OPTIONS "/MANIFEST:NO")
 endif()
-
-set(CLIENT_EXECUTABLE_OPTIONS WIN32)
 
 # It's only necessary to set this on Windows; elsewhere
 # CMAKE_EXECUTABLE_SUFFIX will be empty anyway, or we want

@@ -7,6 +7,13 @@ on 100% of frames. A perceptual diff (`--perceptual`) is the tool for comparing
 across backends, because hashes only compare within one build, machine and
 backend (plan.md, Phase 1).
 
+The gate runs `ioquake3-eacp` (the default `--exe`). The SDL/GL `ioquake3`
+and its renderer DLLs are no longer built, so the `vanilla` (renderergl1)
+profile is gone, and GL-side captures can no longer be made. The GL references
+captured before that (`*-gl`, `p5b-gl` and the like under the captures root)
+stay usable for `--perceptual` comparisons; eacp-to-eacp comparisons (hashes
+within one backend, `--perceptual` across D3D12/Metal/Vulkan) need no GL.
+
 ## Data
 
 The gate runs on the **Quake III Arena demo** (`demoq3/pak0.pk3`, 46,853,694
@@ -57,17 +64,15 @@ pwsh regression\gate.ps1 capture before               # default profile (rendere
 pwsh regression\gate.ps1 capture after
 pwsh regression\gate.ps1 compare before after         # exit 1 if any frame moved
 pwsh regression\gate.ps1 compare before after --perceptual
-pwsh regression\gate.ps1 capture van --profile vanilla       # renderergl1
 pwsh regression\gate.ps1 capture show --profile showcase     # gl2 + sun, SSAO, cubemaps, normal/parallax
 pwsh regression\gate.ps1 capture canary --set r_lightmap 1   # extra cvars
 pwsh regression\gate.ps1 capture sun --set r_forceSun 1      # sun shadows (the demo maps have no q3gl2_sun)
 pwsh regression\gate.ps1 capture ps --set cg_shadows 4       # projected shadows (renderergl2's r_shadows is cg_shadows)
 pwsh regression\gate.ps1 capture dof --set r_forceBlurFactor 0.3   # bokeh (baseq3 never sets a blur; a cheat cvar)
 pwsh regression\gate.ps1 capture cube --set r_cubeMapping 1 --set r_arb_seamless_cube_map 1  # cubemaps (GL reference: seamless, as eacp always is)
-pwsh regression\gate.ps1 capture count --exe ioquake3-eacp.exe --set nextdemo "gfxmeminfo; quit"   # the eacp counters in capture.log
-pwsh regression\gate.ps1 menu gl                              # main menu + console, ioquake3.exe
-pwsh regression\gate.ps1 menu eacp --exe ioquake3-eacp.exe    # the same from the eacp exe
-pwsh regression\gate.ps1 compare gl\menu eacp\menu --perceptual
+pwsh regression\gate.ps1 capture count --set nextdemo "gfxmeminfo; quit"   # the eacp counters in capture.log
+pwsh regression\gate.ps1 menu eacp                            # main menu + console
+pwsh regression\gate.ps1 compare gl\menu eacp\menu --perceptual         # against a stored GL capture
 pwsh regression\gate.ps1 compare gl\console eacp\console --perceptual
 ```
 
@@ -79,16 +84,15 @@ after fixed numbers of command-buffer frames, so anything animated on
 wall-clock time (the banner's flames, the console's scrolling background, the
 cursor blink) differs between runs and between executables: compare menu
 captures with `--perceptual` only. `--exe` picks any executable in the build
-directory; `ioquake3-eacp.exe` has renderergl2 linked in on eacp.
+directory (default `ioquake3-eacp.exe`, renderergl2 linked in on eacp).
 
 ### Targeted scenes
 
 ```powershell
 $off = '--set', 'r_hdr', '0', '--set', 'r_postProcess', '0'
-pwsh regression\gate.ps1 scene md3-gl --scene md3lerp @off
-pwsh regression\gate.ps1 scene md3-eacp --scene md3lerp @off --exe ioquake3-eacp.exe
-pwsh regression\gate.ps1 compare md3-gl md3-eacp --perceptual
-pwsh regression\gate.ps1 scene iqm-gl --scene iqm --assets C:\Data\QuakeEACP-assets\mrfixit @off
+pwsh regression\gate.ps1 scene md3-eacp --scene md3lerp @off
+pwsh regression\gate.ps1 compare md3-gl md3-eacp --perceptual    # md3-gl: a stored GL capture
+pwsh regression\gate.ps1 scene iqm-eacp --scene iqm --assets C:\Data\QuakeEACP-assets\mrfixit @off
 ```
 
 `scene` runs `regression\scenes\NAME.cfg` (comments and blank lines dropped,
@@ -128,23 +132,23 @@ Each capture goes to `<captures>\<box>\<label>\`:
 - `hashes.txt`: `frame,xxh64`
 - `frameNNNNNN.png`: every 30th frame
 - `capture.log`: the engine console
-- `meta.txt`: profile, renderer DLL hash, demo hash, the timedemo line and the
-  pinned state
+- `meta.txt`: profile, exe hash, demo hash, the timedemo line and the pinned
+  state (captures from before the SDL build's removal carry a renderer DLL
+  hash instead)
 
 ## Usage (macOS and Linux)
 
 `gate.sh` is the POSIX twin of `gate.ps1`: the same subcommands, autoexec,
 pinned state, profiles, demo and capture layout, so a capture from either
-compares with either. `--exe` names the executable without `.exe`
-(`ioquake3`, the default, or `ioquake3-eacp`); on macOS the binary inside
-`NAME.app` is used.
+compares with either. `--exe` names the executable without `.exe` (default
+`ioquake3-eacp`); on macOS the binary inside `NAME.app` is used.
 
 ```sh
-regression/gate.sh capture metal1 --exe ioquake3-eacp --set r_hdr 0 --set r_postProcess 0
+regression/gate.sh capture metal1 --set r_hdr 0 --set r_postProcess 0
 regression/gate.sh compare metal1 metal2                  # exit 1 if any frame moved
-regression/gate.sh compare metal1 ~/caps/p5b-gl --perceptual
-regression/gate.sh menu eacp --exe ioquake3-eacp
-regression/gate.sh scene iqm-metal --scene iqm --assets ~/Data/QuakeEACP-assets/mrfixit --exe ioquake3-eacp
+regression/gate.sh compare metal1 ~/caps/p5b-gl --perceptual   # a stored GL capture
+regression/gate.sh menu eacp
+regression/gate.sh scene iqm-metal --scene iqm --assets ~/Data/QuakeEACP-assets/mrfixit
 ```
 
 `scene` is `gate.ps1 scene` (see "Targeted scenes" above): the same cfgs,
@@ -174,7 +178,7 @@ depends on how many frames the map load drew, so runs differ (plan.md, G52).
 
   ```sh
   kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --socket wayland-gate &
-  WAYLAND_DISPLAY=wayland-gate regression/gate.sh capture vk1 --exe ioquake3-eacp
+  WAYLAND_DISPLAY=wayland-gate regression/gate.sh capture vk1
   ```
 
 ## What is pinned

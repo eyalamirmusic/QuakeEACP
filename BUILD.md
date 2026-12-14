@@ -1,35 +1,31 @@
 # Building QuakeEACP
 
-QuakeEACP is ioquake3 plus a second client, `ioquake3-eacp`, built on
+QuakeEACP is ioquake3 on a client of its own, `ioquake3-eacp`, built on
 [eacp](https://github.com/eyalamirmusic/eacp) (window, loop, input, GPU) and
 [MakeASound](https://github.com/eyalamirmusic/MakeASound) (audio devices). Both
 come in through [CPM](https://github.com/cpm-cmake/CPM.cmake) as subprojects of
 ioq3. Always configure from this directory (ioq3 is the top-level project).
 
-Requirements: CMake 3.31 or newer, a C99 and C++20 compiler, 64-bit target for
-the eacp client.
+Requirements: CMake 3.31 or newer, a C99 and C++20 compiler, a 64-bit target
+for the client. No SDL, OpenGL or OpenAL is needed.
 
-## Client selection
+## Targets
 
-`-DQEACP_PLATFORM=SDL|EACP|BOTH` (default `BOTH`):
+- `ioquake3-eacp` (`BUILD_CLIENT`, default `ON`): the client, with renderergl2
+  on eacp (D3D12, Metal, Vulkan) linked in. `-DQEACP_RENDERER=NULL` links the
+  null renderer instead.
+- `ioq3ded` (`BUILD_SERVER`, default `ON`): the dedicated server.
+- The game modules: native libraries (`BUILD_GAME_LIBRARIES`) and QVMs
+  (`BUILD_GAME_QVMS`).
 
-- `SDL` builds the stock `ioquake3` (SDL2 + OpenGL) and not `ioquake3-eacp`.
-- `EACP` builds `ioquake3-eacp` and not `ioquake3`.
-- `BOTH` builds the two side by side.
-
-`ioq3ded`, the renderers and the game modules are built in every mode.
-Emscripten and 32-bit targets fall back to `SDL`.
+The stock SDL2/OpenGL client `ioquake3` and its GL renderer libraries are no
+longer built. A 32-bit target builds with `-DBUILD_CLIENT=OFF` only.
+Emscripten stops at configure: the Web build on eacp's WebGPU host is pending.
 
 ## Sound
 
-`-DQEACP_SOUND=MakeASound|SDL` (default `MakeASound`) picks the device layer
-under `ioquake3`'s software mixer: `code/eacp/snd_makeasound.cpp` on
-MakeASound, or the stock `code/sdl/sdl_snd.c`. With `MakeASound`, eacp and
-MakeASound are fetched even for `QEACP_PLATFORM=SDL`; with `SDL` and
-`QEACP_PLATFORM=SDL` neither is. `ioquake3-eacp` always uses MakeASound, and
-`ioq3ded` never links it. Emscripten and 32-bit targets use `SDL`.
-
-`USE_OPENAL` is `OFF` by default (`-DUSE_OPENAL=ON` brings OpenAL back).
+`ioquake3-eacp`'s software mixer plays through MakeASound
+(`code/eacp/snd_makeasound.cpp`); `ioq3ded` never links it. There is no OpenAL.
 
 The MakeASound backend's cvars: `s_masDevSamps` (block size asked of the
 device, 0 = 512), `s_masMixSamps` (mixer ring size in mono samples, 0 = sized

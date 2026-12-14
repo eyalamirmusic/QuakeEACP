@@ -2,9 +2,8 @@
 # its eacp RHI (code/renderergl2/eacp/) in place of the GL one, linked into the
 # eacp client - never a DLL, for the reason eacp_client.cmake gives.
 #
-# Self-contained on purpose: renderer_gl2.cmake builds the SDL client's
-# renderer DLL and is skipped when there is no SDL client, while this is
-# needed whenever there is an eacp one. The GLSL is still stringified (into a
+# The GL renderer libraries (renderer_opengl1/2, on SDL) are no longer built;
+# this is renderergl2's only build. The GLSL is still stringified (into a
 # directory of its own) because tr_glsl.c assembles every program's text and
 # keys its permutations off it, though the eacp RHI compiles none of it.
 #
@@ -87,10 +86,9 @@ foreach(_shader IN LISTS _qeacp_glsl)
 endforeach()
 
 # GL's types and enums, which the renderer's C is written in (qgl.h includes
-# SDL_opengl.h): header-only, from the SDL headers in the tree, whatever the
-# SDL client is built against.
-file(GLOB _qeacp_sdl_include ${SOURCE_DIR}/thirdparty/SDL2-*/include)
-list(GET _qeacp_sdl_include 0 _qeacp_sdl_include)
+# SDL_opengl.h): header-only, from the vendored SDL2 headers. No SDL library
+# is found or linked; only these headers are read.
+set(_qeacp_sdl_include ${SOURCE_DIR}/thirdparty/SDL2-${SDL_VERSION}/include)
 
 set(QEACP_RENDERER_GL2_TARGET ${CLIENT_NAME}-eacp-renderer)
 add_library(${QEACP_RENDERER_GL2_TARGET} OBJECT
@@ -100,29 +98,16 @@ add_library(${QEACP_RENDERER_GL2_TARGET} OBJECT
     ${RENDERER_LIBRARY_SOURCES})
 
 set(_qeacp_renderer_definitions ${RENDERER_DEFINITIONS})
-list(REMOVE_ITEM _qeacp_renderer_definitions USE_RENDERER_DLOPEN)
 list(APPEND _qeacp_renderer_definitions USE_INTERNAL_SDL_HEADERS RHI_NO_DEBUG_DRAW)
 list(REMOVE_DUPLICATES _qeacp_renderer_definitions)
 
-set(_qeacp_renderer_includes ${RENDERER_INCLUDE_DIRS})
-if(SDL2_INCLUDE_DIRS)
-    list(REMOVE_ITEM _qeacp_renderer_includes ${SDL2_INCLUDE_DIRS})
-endif()
-
 target_include_directories(${QEACP_RENDERER_GL2_TARGET} PRIVATE
-    ${_qeacp_renderer_includes}
+    ${RENDERER_INCLUDE_DIRS}
     ${_qeacp_sdl_include}
     ${SOURCE_DIR}/eacp
     ${SOURCE_DIR}/renderergl2)
 target_compile_definitions(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${_qeacp_renderer_definitions})
 target_compile_options(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${RENDERER_COMPILE_OPTIONS})
 
-# What the GL renderers link, less SDL and OpenGL: when the SDL client is built
-# too (QEACP_PLATFORM=BOTH), RENDERER_LIBRARIES carries SDL2 (sdl.cmake) and,
-# on macOS, the OpenGL framework (macos.cmake). Left in, the eacp exe needed
-# @executable_path/libSDL2-2.0.0.dylib, which its .app does not have.
+# jpeg, freetype (USE_FREETYPE) and the common libraries; no SDL, no OpenGL
 set(QEACP_RENDERER_GL2_LIBRARIES ${RENDERER_LIBRARIES})
-if(SDL2_LIBRARIES)
-    list(REMOVE_ITEM QEACP_RENDERER_GL2_LIBRARIES ${SDL2_LIBRARIES})
-endif()
-list(REMOVE_ITEM QEACP_RENDERER_GL2_LIBRARIES "-framework OpenGL")

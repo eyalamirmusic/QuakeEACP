@@ -1,11 +1,11 @@
 # ioquake3-eacp: the client on eacp (window, loop, input, GPU) and MakeASound
-# (audio devices), built beside the SDL ioquake3 while the port is under way
-# (QEACP_PLATFORM EACP or BOTH).
+# (audio devices), the only client this build makes (BUILD_CLIENT). The SDL2/
+# OpenGL ioquake3 and its GL renderer libraries are no longer built.
 #
 # Phase 4: the whole engine - client, server, botlib, qcommon, the Sys layer -
 # on the eacp host in code/eacp/, with no SDL, no OpenGL and no OpenAL. Every
-# engine-side difference is behind QEACP_HOST, defined for this target only, so
-# the SDL ioquake3 is built from the same files unchanged.
+# engine-side difference is behind QEACP_HOST, defined for this target only
+# (ioq3ded shares the files and does not define it).
 #
 #   - the loop: eacp's (Main.cpp, View.cpp); sys_main.c's main() becomes
 #     QEACP_Init/QEACP_Frame (eacp_bridge.h)
@@ -15,10 +15,9 @@
 #     tr_null.c (NULL). Whatever renderer this exe gets, it is linked into it -
 #     never loaded as a DLL - because eacp is static C++ libraries with
 #     process-wide singletons (GPU::Device::shared()) that a renderer DLL would
-#     carry a second copy of. USE_RENDERER_DLOPEN is the SDL client's only.
+#     carry a second copy of.
 #   - sound: the software mixer on MakeASound (code/eacp/snd_makeasound.cpp,
-#     the static library cmake/sound_makeasound.cmake shares with the SDL
-#     client); no OpenAL
+#     a static library of its own, cmake/sound_makeasound.cmake); no OpenAL
 #   - game modules: native DLLs through LoadLibrary/dlopen (sys_loadlib.h), and
 #     QVMs, as before
 #
@@ -26,19 +25,18 @@
 # (extern "C", narrow); no engine header is included into C++ apart from the
 # key enum the bridge itself pulls in.
 
-if(NOT BUILD_EACP_CLIENT)
+if(NOT BUILD_CLIENT)
     return()
 endif()
 
 include(utils/set_output_dirs)
 include(shared_sources)
+include(sound_makeasound)
 
 set(EACP_CLIENT_BINARY ${CLIENT_NAME}-eacp)
 
-# client.cmake's list less sdl/sdl_input.c and sdl/sdl_snd.c, and less OpenAL
-# (qal.c; USE_OPENAL is never defined here, whatever the SDL client is built
-# with). Spelt out rather than taken from client.cmake, which
-# returns before defining it when only the eacp client is built.
+# ioq3's client sources less sdl/sdl_input.c and sdl/sdl_snd.c, and less
+# OpenAL (qal.c; USE_OPENAL is never defined).
 set(EACP_ENGINE_CLIENT_SOURCES
     ${SOURCE_DIR}/client/cl_cgame.c
     ${SOURCE_DIR}/client/cl_cin.c
@@ -147,14 +145,7 @@ if(QEACP_RENDERER STREQUAL "GL2")
     target_link_libraries(${EACP_CLIENT_BINARY} PRIVATE ${QEACP_RENDERER_GL2_LIBRARIES})
 endif()
 
-# What the SDL client is built with, less SDL and OpenAL
 set(EACP_CLIENT_DEFINITIONS ${CLIENT_DEFINITIONS})
-list(REMOVE_ITEM EACP_CLIENT_DEFINITIONS
-    USE_INTERNAL_SDL_HEADERS
-    USE_OPENAL
-    USE_OPENAL_DLOPEN
-    USE_INTERNAL_OPENAL_HEADERS
-    USE_RENDERER_DLOPEN)
 list(APPEND EACP_CLIENT_DEFINITIONS QEACP_HOST BOTLIB)
 
 if(BUILD_STANDALONE)
@@ -171,31 +162,15 @@ if(USE_MUMBLE)
 endif()
 list(REMOVE_DUPLICATES EACP_CLIENT_DEFINITIONS)
 
-set(EACP_CLIENT_INCLUDE_DIRS ${CLIENT_INCLUDE_DIRS})
-if(SDL2_INCLUDE_DIRS)
-    list(REMOVE_ITEM EACP_CLIENT_INCLUDE_DIRS ${SDL2_INCLUDE_DIRS})
-endif()
-if(OPENAL_INCLUDE_DIR)
-    list(REMOVE_ITEM EACP_CLIENT_INCLUDE_DIRS ${OPENAL_INCLUDE_DIR})
-endif()
-
-set(EACP_CLIENT_LIBRARIES ${CLIENT_LIBRARIES})
-if(SDL2_LIBRARIES)
-    list(REMOVE_ITEM EACP_CLIENT_LIBRARIES ${SDL2_LIBRARIES})
-endif()
-if(OPENAL_LIBRARY)
-    list(REMOVE_ITEM EACP_CLIENT_LIBRARIES ${OPENAL_LIBRARY})
-endif()
-
 target_include_directories(${EACP_ENGINE_TARGET} PRIVATE
-    ${EACP_CLIENT_INCLUDE_DIRS}
+    ${CLIENT_INCLUDE_DIRS}
     ${SOURCE_DIR}/eacp)
 target_compile_definitions(${EACP_ENGINE_TARGET} PRIVATE ${EACP_CLIENT_DEFINITIONS})
 target_compile_options(${EACP_ENGINE_TARGET} PRIVATE ${CLIENT_COMPILE_OPTIONS})
 
 if(QEACP_RENDERER STREQUAL "GL2")
-    # what the SDL client's static renderer is built with: the client's
-    # definitions beside the renderer's own
+    # the client's definitions beside the renderer's own, as ioq3 builds a
+    # statically linked renderer
     target_compile_definitions(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${EACP_CLIENT_DEFINITIONS})
     target_compile_options(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${CLIENT_COMPILE_OPTIONS})
 endif()
@@ -203,7 +178,7 @@ endif()
 target_include_directories(${EACP_CLIENT_BINARY} PRIVATE ${SOURCE_DIR}/eacp)
 target_link_libraries(${EACP_CLIENT_BINARY} PRIVATE
     ${COMMON_LIBRARIES}
-    ${EACP_CLIENT_LIBRARIES}
+    ${CLIENT_LIBRARIES}
     ${EACP_SOUND_LIBRARY}
     eacp-gpu
     # HTTP for the game data setup's demo download (GameData.h): NSURLSession,
@@ -211,16 +186,15 @@ target_link_libraries(${EACP_CLIENT_BINARY} PRIVATE
     eacp-network
     MakeASound)
 # ioq3's manifest is left out with the .rc above, so the linker makes one
-set(EACP_CLIENT_LINK_OPTIONS ${CLIENT_LINK_OPTIONS})
-list(REMOVE_ITEM EACP_CLIENT_LINK_OPTIONS "/MANIFEST:NO")
-target_link_options(${EACP_CLIENT_BINARY} PRIVATE ${EACP_CLIENT_LINK_OPTIONS})
+# (windows.cmake puts /MANIFEST:NO on ioq3ded only)
+target_link_options(${EACP_CLIENT_BINARY} PRIVATE ${CLIENT_LINK_OPTIONS})
 
 if(WIN32)
     # The eacp C++ only: Windows 10 and up, as eacp (a D3D12 library) is
     # compiled for, and keep <windows.h> from defining min/max or pulling in the
     # rest of Win32 in the same translation units as eacp's headers. The
-    # engine's C is built as it is for the SDL client (sys_win32.c needs the
-    # parts WIN32_LEAN_AND_MEAN leaves out).
+    # engine's C is built as ioq3 builds it (sys_win32.c needs the parts
+    # WIN32_LEAN_AND_MEAN leaves out).
     target_compile_definitions(${EACP_CLIENT_BINARY} PRIVATE
         $<$<COMPILE_LANGUAGE:CXX>:WINVER=0x0A00>
         $<$<COMPILE_LANGUAGE:CXX>:_WIN32_WINNT=0x0A00>
@@ -245,8 +219,7 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         $<$<COMPILE_LANGUAGE:CXX>:-Wall> $<$<COMPILE_LANGUAGE:CXX>:-Wextra>)
 endif()
 if(APPLE)
-    # eacp's Info.plist template in place of cmake/Info.plist.in (the SDL
-    # app's), filled from the same identity as ioquake3.app: version, icon,
+    # eacp's Info.plist template, filled from ioq3's identity: version, icon,
     # copyright. The icon goes into Contents/Resources as a bundle resource.
     eacp_bundle_plist_template(_qeacp_plist)
     get_filename_component(_qeacp_icon_name ${MACOS_ICON_PATH} NAME)
@@ -269,9 +242,8 @@ eacp_set_gui_subsystem(${EACP_CLIENT_BINARY})
 
 set_output_dirs(${EACP_CLIENT_BINARY})
 
-# Run-time DLLs next to the exe, as CLIENT_DEPLOY_LIBRARIES does for SDL2.dll:
-# whatever shared libraries eacp or MakeASound bring in. Empty today (both are
-# static); the command is skipped then. SDL2.dll is not among them.
+# Run-time DLLs next to the exe: whatever shared libraries eacp or MakeASound
+# bring in. Empty today (both are static); the command is skipped then.
 if(WIN32)
     add_custom_command(TARGET ${EACP_CLIENT_BINARY} POST_BUILD
         COMMAND "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${EACP_CLIENT_BINARY}>>:${CMAKE_COMMAND};-E;copy_if_different;$<TARGET_RUNTIME_DLLS:${EACP_CLIENT_BINARY}>;$<TARGET_FILE_DIR:${EACP_CLIENT_BINARY}>>"

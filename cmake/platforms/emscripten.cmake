@@ -1,4 +1,9 @@
 # Emscripten specific settings
+#
+# Not reached today: the top-level CMakeLists.txt stops an Emscripten configure
+# (the SDL web client is no longer built and ioquake3-eacp on eacp's WebGPU
+# host is a later plan step). Kept as the starting point for that port; the
+# link options below are the old SDL/WebGL client's and will change.
 
 if(NOT EMSCRIPTEN)
     return()
@@ -9,9 +14,6 @@ set(CMAKE_SHARED_LIBRARY_SUFFIX ".wasm")
 
 # Disable options that don't make sense for emscripten
 set(BUILD_SERVER OFF CACHE INTERNAL "")
-set(BUILD_RENDERER_GL1 OFF CACHE INTERNAL "")
-set(USE_RENDERER_DLOPEN OFF CACHE INTERNAL "")
-set(USE_OPENAL_DLOPEN OFF CACHE INTERNAL "")
 set(BUILD_GAME_LIBRARIES OFF CACHE INTERNAL "")
 set(USE_HTTP OFF CACHE INTERNAL "")
 

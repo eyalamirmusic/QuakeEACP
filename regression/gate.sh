@@ -15,9 +15,9 @@
 # Same autoexec, pinned state, profiles, demo and capture layout as gate.ps1
 # (see README.md), so captures from either script compare with either script.
 #
-# --exe picks the executable in the build directory: ioquake3 (default, the
-# SDL client) or ioquake3-eacp (renderergl2 linked in on eacp). On macOS
-# NAME.app/Contents/MacOS/NAME is used when the bundle exists.
+# --exe picks the executable in the build directory (default ioquake3-eacp,
+# renderergl2 linked in on eacp; the SDL/GL ioquake3 is no longer built). On
+# macOS NAME.app/Contents/MacOS/NAME is used when the bundle exists.
 #
 # Every engine run gets a fresh, throwaway fs_homepath under the captures
 # root. A run refuses to start if fs_homepath would resolve into the real
@@ -43,7 +43,7 @@ Timeout=${GATE_TIMEOUT:-300}
 Box=$(hostname -s 2>/dev/null || hostname)
 Box=$(printf '%s' "$Box" | tr '[:upper:]' '[:lower:]')
 DemoFile=$RegressionDir/demos/gate.dm_68
-ExeName=ioquake3
+ExeName=ioquake3-eacp
 
 # ioquake3-eacp's game data setup (code/eacp/GameData.h) never asks here: the
 # runs set com_basegame, which already turns it off, and this makes sure.
@@ -55,9 +55,9 @@ usage() {
 	cat >&2 <<'EOF'
 usage:
   gate.sh record
-  gate.sh capture LABEL [--profile default|showcase|vanilla] [--set CVAR VALUE]... [--exe EXE]
+  gate.sh capture LABEL [--profile default|showcase] [--set CVAR VALUE]... [--exe EXE]
   gate.sh compare A B [--perceptual]
-  gate.sh menu LABEL [--set CVAR VALUE]... [--exe ioquake3|ioquake3-eacp]
+  gate.sh menu LABEL [--set CVAR VALUE]... [--exe EXE]
   gate.sh scene LABEL --scene NAME [--assets DIR] [--set CVAR VALUE]... [--exe EXE]
 EOF
 	exit 2
@@ -93,8 +93,7 @@ profile_state() {
 		default) echo 'set cl_renderer opengl2' ;;
 		showcase) printf '%s\n' 'set cl_renderer opengl2' 'set r_forceSun 1' 'set r_ssao 1' \
 			'set r_cubeMapping 1' 'set r_genNormalMaps 1' 'set r_parallaxMapping 1' ;;
-		vanilla) echo 'set cl_renderer opengl1' ;;
-		*) die "unknown profile '$1' (default, showcase, vanilla)" ;;
+		*) die "unknown profile '$1' (default, showcase)" ;;
 	esac
 }
 
@@ -139,16 +138,6 @@ check_label() {
 resolve_exe() {
 	if [ -x "$Build/$ExeName.app/Contents/MacOS/$ExeName" ]; then Exe=$Build/$ExeName.app/Contents/MacOS/$ExeName
 	else Exe=$Build/$ExeName; fi
-}
-
-# the build's renderer module next to the exe, if it has one (the eacp exe
-# links renderergl2 in)
-renderer_module() {
-	dir=$(dirname "$Exe")
-	for f in "$dir/$1.dylib" "$dir/$1.so" "$Build/$1.dylib" "$Build/$1.so"; do
-		[ -f "$f" ] && { echo "$f"; return; }
-	done
-	echo ''
 }
 
 new_game_home() {
@@ -256,10 +245,7 @@ do_capture() {
 	[ -f "$out/hashes.txt" ] || die "no hashes.txt was written, see $out/capture.log and $out/stdout.log"
 	frames=$(wc -l < "$out/hashes.txt" | tr -d ' ')
 	td=$(grep -E '^[0-9]+ frames .* fps' "$out/capture.log" 2>/dev/null | tail -1 || true)
-	if [ "$prof" = vanilla ]; then rm=renderer_opengl1; else rm=renderer_opengl2; fi
-	rf=$(renderer_module "$rm")
-	if [ -n "$rf" ]; then rline="renderer=$(basename "$rf") sha256=$(sha256 "$rf")"
-	else rline="renderer=linked into $(basename "$Exe")"; fi
+	rline="renderer=linked into $(basename "$Exe")"
 	write_meta "$out" "$ae" "label=$label" "profile=$prof" "box=$Box" "date=$(date +%Y-%m-%dT%H:%M:%S)" \
 		"exe=$Exe $(mtime "$Exe") sha256=$(sha256 "$Exe")" "$rline" "demo_sha256=$(sha256 "$DemoFile")" \
 		"frames=$frames" "seconds=$EngineSeconds" "exit=$EngineExit" "timedemo=$td"

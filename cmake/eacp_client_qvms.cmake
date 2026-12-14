@@ -8,7 +8,7 @@
 # in Contents/Resources/baseq3/vm. Included after basegame.cmake, which defines
 # the QVM targets.
 
-if(NOT BUILD_EACP_CLIENT OR NOT BUILD_GAME_QVMS)
+if(NOT BUILD_CLIENT OR NOT BUILD_GAME_QVMS)
     return()
 endif()
 

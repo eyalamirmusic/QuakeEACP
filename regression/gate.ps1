@@ -14,14 +14,14 @@
                                                     server and capture what it marks
 
   Profiles: default (renderergl2), showcase (gl2 with r_forceSun, SSAO,
-  cubemaps, generated normal maps, parallax), vanilla (renderergl1).
+  cubemaps, generated normal maps, parallax).
 
-  --exe picks the executable in the build directory: ioquake3.exe (default)
-  or ioquake3-eacp.exe, which has renderergl2 linked in on eacp (cl_renderer
-  means nothing to it).
+  --exe picks the executable in the build directory: ioquake3-eacp.exe by
+  default, which has renderergl2 linked in on eacp (cl_renderer means nothing
+  to it). The SDL/GL ioquake3.exe is no longer built.
 
   The menu capture is wall-clock: the frames are taken after fixed numbers of
-  frames (wait), at about 60 fps on both (com_maxfps 60 for the GL exe, the
+  frames (wait), at about 60 fps (com_maxfps 60 for a non-eacp exe, the
   display's refresh for eacp), so animated parts (the banner model, the
   cursor, the console's slide) differ a little between runs. A menu capture
   is two directories, LABEL\menu and LABEL\console; compare them pairwise
@@ -62,7 +62,7 @@ $Box = $env:COMPUTERNAME.ToLowerInvariant()
 # runs set com_basegame, which already turns it off, and this makes sure.
 $env:QEACP_DATA_SETUP = '0'
 $DemoFile = Join-Path $RegressionDir 'demos\gate.dm_68'
-$Exe = Join-Path $Build 'ioquake3.exe'
+$Exe = Join-Path $Build 'ioquake3-eacp.exe'
 
 # The state every capture runs with. Changing any of it changes every hash:
 # recapture both sides of a comparison after editing this list.
@@ -91,16 +91,15 @@ $Profiles = @{
 	'default'  = @('set cl_renderer opengl2')
 	'showcase' = @('set cl_renderer opengl2', 'set r_forceSun 1', 'set r_ssao 1', 'set r_cubeMapping 1',
 		'set r_genNormalMaps 1', 'set r_parallaxMapping 1')
-	'vanilla'  = @('set cl_renderer opengl1')
 }
 
 function Show-Usage {
 	Write-Host @'
 usage:
   gate.ps1 record
-  gate.ps1 capture LABEL [--profile default|showcase|vanilla] [--set CVAR VALUE]...
+  gate.ps1 capture LABEL [--profile default|showcase] [--set CVAR VALUE]... [--exe EXE]
   gate.ps1 compare A B [--perceptual]
-  gate.ps1 menu LABEL [--exe ioquake3.exe|ioquake3-eacp.exe]
+  gate.ps1 menu LABEL [--exe EXE]
   gate.ps1 scene LABEL --scene NAME [--assets DIR] [--exe EXE] [--set CVAR VALUE]...
 '@
 	exit 2
@@ -222,7 +221,7 @@ function Invoke-Record {
 }
 
 function Invoke-Capture([string]$Label, [string]$ProfileName, [string[]]$Sets) {
-	if (-not $Profiles.ContainsKey($ProfileName)) { throw "unknown profile '$ProfileName' (default, showcase, vanilla)" }
+	if (-not $Profiles.ContainsKey($ProfileName)) { throw "unknown profile '$ProfileName' (default, showcase)" }
 	if (-not (Test-Path -LiteralPath $DemoFile)) { throw "no $DemoFile - run 'gate.ps1 record' first" }
 	if ($Label -notmatch '^[A-Za-z0-9._-]+$') { throw "label '$Label' must be [A-Za-z0-9._-]" }
 
@@ -242,14 +241,13 @@ function Invoke-Capture([string]$Label, [string]$ProfileName, [string[]]$Sets) {
 		if (-not (Test-Path -LiteralPath $hashes)) { throw "no hashes.txt was written, see $(Join-Path $out 'capture.log')" }
 		$frames = @(Get-Content -LiteralPath $hashes).Count
 		$timedemo = if (Test-Path -LiteralPath $log) { Select-String -LiteralPath $log -Pattern '^\d+ frames .* fps' | Select-Object -Last 1 | ForEach-Object { $_.Line } } else { '' }
-		$renderer = if ($ProfileName -eq 'vanilla') { 'renderer_opengl1.dll' } else { 'renderer_opengl2.dll' }
 		@(
 			"label=$Label"
 			"profile=$ProfileName"
 			"box=$Box"
 			"date=$((Get-Date).ToString('s'))"
 			"exe=$Exe $((Get-Item $Exe).LastWriteTime.ToString('s'))"
-			"renderer=$renderer sha256=$((Get-FileHash (Join-Path $Build $renderer)).Hash.ToLowerInvariant())"
+			"renderer=linked into $(Split-Path $Exe -Leaf)"
 			"demo_sha256=$((Get-FileHash $DemoFile).Hash.ToLowerInvariant())"
 			"frames=$frames"
 			"seconds=$([math]::Round($r.Seconds, 1))"

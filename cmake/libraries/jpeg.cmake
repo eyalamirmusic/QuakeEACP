@@ -1,4 +1,5 @@
-if(NOT BUILD_RENDERER_GL1 AND NOT BUILD_RENDERER_GL2)
+# for the client's renderer (renderer_gl2_eacp.cmake)
+if(NOT BUILD_CLIENT)
     return()
 endif()
 

@@ -21,19 +21,14 @@ unset(_QEACP_DEFAULT_OSX_ARCHITECTURES)
 
 project(${PROJECT_NAME} VERSION ${PROJECT_VERSION} LANGUAGES C CXX)
 
-option(BUILD_SERVER "Build dedicated server" ON)
-option(BUILD_CLIENT "Build client" ON)
-option(BUILD_RENDERER_GL1 "Build GL1 renderer" ON)
-option(BUILD_RENDERER_GL2 "Build GL2 renderer" ON)
+option(BUILD_SERVER "Build dedicated server (ioq3ded)" ON)
+# The client is ioquake3-eacp (eacp + MakeASound, cmake/eacp_client.cmake). The
+# SDL2/OpenGL client ioquake3 and its GL renderer libraries are no longer built.
+option(BUILD_CLIENT "Build the client (ioquake3-eacp)" ON)
 option(BUILD_GAME_LIBRARIES "Build game module libraries" ON)
 option(BUILD_GAME_QVMS "Build game module qvms" ON)
 option(BUILD_STANDALONE "Build binaries for standalone games" OFF)
 
-option(USE_RENDERER_DLOPEN "Dynamically load the renderer(s)" ON)
-# Off by default: the software mixer on SDL or MakeASound is the port's sound
-# path; snd_openal.c/qal.c are removed in a later phase.
-option(USE_OPENAL "OpenAL audio" OFF)
-option(USE_OPENAL_DLOPEN "Dynamically load OpenAL" ON)
 option(USE_HTTP "HTTP download support" ON)
 option(USE_CODEC_VORBIS "Ogg Vorbis support" ON)
 option(USE_CODEC_OPUS "Ogg Opus support" ON)
@@ -42,43 +37,25 @@ option(USE_MUMBLE "Mumble support" ON)
 option(USE_FREETYPE "Freetype font rendering" OFF)
 
 option(USE_INTERNAL_LIBS "Use internally packaged libraries" ON)
-option(USE_INTERNAL_SDL "Use internal SDL binary (if available)" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_ZLIB "Use internal copy of zlib" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_JPEG "Use internal copy of libjpeg" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_OGG "Use internal copy of ogg" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_VORBIS "Use internal copy of vorbis" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_OPUS "Use internal copy of opus" ${USE_INTERNAL_LIBS})
 
-# Which client executables to build: SDL is today's ioquake3 (SDL2 + OpenGL +
-# OpenAL), EACP the port's ioquake3-eacp (eacp + MakeASound), BOTH builds the
-# two side by side while the port is under way.
-set(QEACP_PLATFORM BOTH CACHE STRING "Client platform layer: SDL, EACP or BOTH")
-set_property(CACHE QEACP_PLATFORM PROPERTY STRINGS SDL EACP BOTH)
-if(NOT QEACP_PLATFORM MATCHES "^(SDL|EACP|BOTH)$")
-    message(FATAL_ERROR "QEACP_PLATFORM must be SDL, EACP or BOTH (got '${QEACP_PLATFORM}')")
+if(EMSCRIPTEN)
+    # The SDL web client is gone and the eacp one (eacp's WebGPU host) is not
+    # written yet: plan.md, remaining work step 3.
+    message(FATAL_ERROR "The Web (Emscripten) build is pending: ioquake3-eacp "
+        "on eacp's WebGPU host is a later plan step (plan.md), and the SDL web "
+        "client is no longer built.")
 endif()
 
-if(EMSCRIPTEN AND NOT QEACP_PLATFORM STREQUAL "SDL")
-    # The web build of the eacp client is a later phase.
-    message(STATUS "QEACP_PLATFORM: Emscripten builds the SDL client only for now")
-    set(QEACP_PLATFORM SDL CACHE STRING "Client platform layer: SDL, EACP or BOTH" FORCE)
-elseif(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT QEACP_PLATFORM STREQUAL "SDL")
-    # eacp requires a 64-bit toolchain.
-    message(STATUS "QEACP_PLATFORM: 32-bit target, building the SDL client only")
-    set(QEACP_PLATFORM SDL CACHE STRING "Client platform layer: SDL, EACP or BOTH" FORCE)
+if(BUILD_CLIENT AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    message(FATAL_ERROR "The client (ioquake3-eacp) needs a 64-bit target: eacp "
+        "requires one. Configure with -DBUILD_CLIENT=OFF for ioq3ded and the game "
+        "modules alone.")
 endif()
-
-set(BUILD_SDL_CLIENT OFF)
-set(BUILD_EACP_CLIENT OFF)
-if(BUILD_CLIENT AND QEACP_PLATFORM MATCHES "^(SDL|BOTH)$")
-    set(BUILD_SDL_CLIENT ON)
-endif()
-if(BUILD_CLIENT AND QEACP_PLATFORM MATCHES "^(EACP|BOTH)$")
-    set(BUILD_EACP_CLIENT ON)
-endif()
-
-# The SDL client's sound device layer (QEACP_SOUND): sets QEACP_SDL_SOUND_MAKEASOUND.
-include(sound_makeasound)
 
 # Release build by default, set externally if you want something else
 if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
@@ -99,9 +76,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # eacp and MakeASound, through CPM. Added here - before ioq3's own global
 # settings (LTO, compiler flags and definitions, platform tweaks) - so that
 # none of those reach them: a subdirectory inherits only what its parent has
-# set by the time it is added. See BUILD.md for local checkouts. The SDL client
-# needs them too when its sound goes through MakeASound (QEACP_SOUND).
-if(BUILD_EACP_CLIENT OR QEACP_SDL_SOUND_MAKEASOUND)
+# set by the time it is added. See BUILD.md for local checkouts.
+if(BUILD_CLIENT)
     include(Eacp)
     include(MakeASound)
 
@@ -163,9 +139,6 @@ include(platforms/all)
 include(libraries/all)
 
 include(server)
-include(renderer_gl1)
-include(renderer_gl2)
-include(client)
 include(eacp_client)
 include(basegame)
 include(missionpack)
