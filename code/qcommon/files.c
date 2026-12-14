@@ -259,8 +259,6 @@ static	cvar_t		*fs_basepath;
 static	cvar_t		*fs_basegame;
 static	cvar_t		*fs_gamedirvar;
 static	searchpath_t	*fs_searchpaths;
-static	int			fs_readCount;			// total bytes read
-static	int			fs_loadCount;			// total files read
 static	int			fs_loadStack;			// total files in memory
 static	int			fs_packFiles = 0;		// total number of files in packs
 
@@ -1505,7 +1503,6 @@ int FS_Read( void *buffer, int len, fileHandle_t f ) {
 	}
 
 	buf = (byte *)buffer;
-	fs_readCount += len;
 
 	if (fsh[f].zipFile == qfalse) {
 		remaining = len;
@@ -1825,7 +1822,6 @@ long FS_ReadFileDir(const char *qpath, void *searchPath, qboolean unpure, void *
 				Com_Error( ERR_FATAL, "Read from journalDataFile failed" );
 			}
 
-			fs_loadCount++;
 			fs_loadStack++;
 
 			// guarantee that it will have a trailing 0 for string operations
@@ -1874,7 +1870,6 @@ long FS_ReadFileDir(const char *qpath, void *searchPath, qboolean unpure, void *
 		return len;
 	}
 
-	fs_loadCount++;
 	fs_loadStack++;
 
 	buf = Hunk_AllocateTempMemory(len+1);
