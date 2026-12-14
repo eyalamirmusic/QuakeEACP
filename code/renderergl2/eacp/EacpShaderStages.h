@@ -17,6 +17,8 @@
 
 #include <eacp/GPU/GPU.h>
 
+#include <optional>
+
 namespace QEACP::Shaders::Stages
 {
 using namespace eacp;
@@ -209,6 +211,117 @@ inline Float3 calcSpecular(const Float3& specular, const Float& NH, const Float&
     auto d = (NH * NH) * (rrrr - 1.f) + 1.f;
     auto v = (EH * EH) * (roughness + 0.5f) + 0.00000001f;
     return specular * (rrrr / (4.f * d * d * v));
+}
+
+// Parallax mapping (lightall_fp.glsl's USE_PARALLAXMAP). depthAt(st) is
+// SampleDepth: one less the height in the normal map's alpha. The GLSL's
+// loops run a fixed number of steps, so they are unrolled here, each step's
+// `if` a select: no sample sits in control flow, which keeps the implicit
+// derivatives (and WGSL's uniformity rules) as they are for any other sample.
+
+// RayIntersectDisplaceMap: how far along ds (the view ray's step in texture
+// space, scaled by the parallax depth) the ray first goes below the height
+// field, from a 16-step linear search refined by a secant step
+// (r_parallaxMapping 1) or a 6-step binary search (relief, r_parallaxMapping
+// 2, USE_RELIEFMAP). offset is r_parallaxMapOffset.
+template <typename DepthAt>
+Float rayIntersectDisplaceMap(
+    DepthAt&& depthAt, const Float2& start, const Float2& ds, const Float& offset, bool relief)
+{
+    constexpr int linearSearchSteps = 16;
+    constexpr int binarySearchSteps = 6;
+
+    // current size of search window
+    float size = 1.f / (float) linearSearchSteps;
+
+    // adjust position if offset above surface
+    auto dp = start - ds * offset;
+
+    // current depth position
+    float depth = size;
+
+    Float prevT = depthAt(dp);
+
+    // best match found (starts with last position 1.0), and the texture's
+    // depth there and one step before: the first step sets them from those
+    // starting values, (1.0, 0.0, prevT), with no match found yet
+    Float t = depthAt(dp + ds * depth);
+    Float bestDepth = select(t <= depth, depth, 1.f);
+    Float texDepth = select(t <= depth, t, 0.f);
+    Float prevTexDepth = prevT;
+    prevT = t;
+
+    // search front to back for first point inside object
+    for (int i = 1; i < linearSearchSteps - 1; ++i)
+    {
+        depth += size;
+
+        t = depthAt(dp + ds * depth);
+        auto found = (bestDepth > 0.996f) && (t <= depth); // no depth found yet, and inside
+
+        bestDepth = select(found, depth, bestDepth);
+        texDepth = select(found, t, texDepth);
+        prevTexDepth = select(found, prevT, prevTexDepth);
+        prevT = t;
+    }
+
+    if (!relief)
+    {
+        auto div = 1.f / (1.f + (prevTexDepth - texDepth) * (float) linearSearchSteps);
+        bestDepth = bestDepth - (bestDepth - size - prevTexDepth) * div;
+    }
+    else
+    {
+        // recurse around first point (depth) for closest match
+        Float at = bestDepth;
+
+        for (int i = 0; i < binarySearchSteps; ++i)
+        {
+            size *= 0.5f;
+
+            t = depthAt(dp + ds * at);
+            auto inside = at >= t;
+
+            bestDepth = select(inside, at, bestDepth);
+            at = select(inside, at - 2.f * size, at) + size;
+        }
+    }
+
+    return bestDepth - offset;
+}
+
+// LightRay (USE_PARALLAXMAP_SHADOWS): 1 when the ray from the surface point
+// towards the light (ds, its step in texture space) escapes the height field
+// within 16 steps, 0 when it hits it first. `open` is 1 until the GLSL would
+// have returned (it starts at 1, so the first step's is its own test).
+template <typename DepthAt>
+Float lightRay(DepthAt&& depthAt, const Float2& dp, const Float2& ds)
+{
+    constexpr int linearSearchSteps = 16;
+
+    const float size = 1.f / (float) linearSearchSteps;
+    float height = 0.f;
+
+    Float startDepth = depthAt(dp);
+    std::optional<Float> open;
+    std::optional<Float> hit; // 1 once the ray has hit
+
+    // find a collision or escape
+    for (int i = 0; i < linearSearchSteps - 1; ++i)
+    {
+        height += size;
+
+        auto notEscaped = toFloat(startDepth >= height);
+        open = open ? *open * notEscaped : notEscaped;
+
+        Float t = depthAt(dp + ds * height);
+        auto blocked = toFloat(startDepth > t + height) * *open;
+
+        hit = hit ? *hit + blocked : blocked;
+        *open = *open - blocked;
+    }
+
+    return 1.f - *hit;
 }
 
 // The roughness each GLOSS_IS_* reads out of gloss (r_glossType 0..3)

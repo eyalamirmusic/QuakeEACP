@@ -2142,7 +2142,22 @@ static int EacpLightallVariant( int defs )
 		return variant | QEACP_LIGHTALL_FASTLIGHT;
 
 	if ( r_normalMapping->integer )
+	{
 		variant |= QEACP_LIGHTALL_NORMALMAP;
+
+		// USE_PARALLAXMAP, USE_RELIEFMAP and USE_PARALLAXMAP_SHADOWS
+		if ( ( defs & LIGHTDEF_USE_PARALLAXMAP ) && r_parallaxMapping->integer
+			&& !( defs & ( LIGHTDEF_ENTITY_VERTEX_ANIMATION | LIGHTDEF_ENTITY_BONE_ANIMATION ) ) )
+		{
+			variant |= QEACP_LIGHTALL_PARALLAX;
+
+			if ( r_parallaxMapping->integer > 1 )
+				variant |= QEACP_LIGHTALL_RELIEF;
+
+			if ( r_parallaxMapShadows->integer )
+				variant |= QEACP_LIGHTALL_PARALLAXSHADOWS;
+		}
+	}
 
 	if ( r_specularMapping->integer )
 		variant |= QEACP_LIGHTALL_SPECULARMAP;
@@ -2360,7 +2375,6 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 			return qtrue;
 		}
 
-		// the parallax bit is drawn without (5f: r_parallaxMapping)
 		draw->program = QEACP_PROGRAM_LIGHTALL;
 		draw->variant = EacpLightallVariant( defs );
 
@@ -2387,6 +2401,7 @@ static qboolean EacpResolveProgram( const shaderProgram_t *sp, qeacpDraw_t *draw
 		EacpCopy4( draw->lightOrigin, EacpUniform( sp, UNIFORM_LIGHTORIGIN ), 4, 0.0f );
 		draw->lightInfo[0] = *EacpUniform( sp, UNIFORM_LIGHTRADIUS );
 		draw->lightInfo[1] = r_deluxeSpecular->value;
+		draw->lightInfo[3] = r_parallaxMapOffset->value;
 		EacpCopy4( draw->ambientLight, EacpUniform( sp, UNIFORM_AMBIENTLIGHT ), 3, 0.0f );
 		EacpCopy4( draw->directedLight, EacpUniform( sp, UNIFORM_DIRECTEDLIGHT ), 3, 0.0f );
 		EacpCopy4( draw->normalScale, EacpUniform( sp, UNIFORM_NORMALSCALE ), 4, 0.0f );

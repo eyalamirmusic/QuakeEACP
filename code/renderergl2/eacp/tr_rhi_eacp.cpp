@@ -269,8 +269,9 @@ int variantBitsFor(int program, int variant)
     switch (program)
     {
         case QEACP_PROGRAM_GENERIC: return variant & 0x3f;
-        // 5f-B: 17 bits with CUBEMAP (0x8000) and BOXPARALLAX (0x10000)
-        case QEACP_PROGRAM_LIGHTALL: return variant & 0x1ffff;
+        // 5f-B: 17 bits with CUBEMAP (0x8000) and BOXPARALLAX (0x10000);
+        // 20 with PARALLAX, RELIEF and PARALLAXSHADOWS (0x20000-0x80000)
+        case QEACP_PROGRAM_LIGHTALL: return variant & 0xfffff;
         case QEACP_PROGRAM_SHADOWMASK:
             return variant
                    & (QEACP_SHADOWMASK_FILTER | QEACP_SHADOWMASK_FILTER2 | QEACP_SHADOWMASK_CASCADE);
@@ -302,6 +303,8 @@ int samplingBitsFor(int program, int sampling)
 
 std::uint32_t programKey(int program, int variant, int sampling)
 {
+    // bits 0-3 sampling, 4-23 the variant (lightall's 20), 24-31 the program
+    static_assert(QEACP_LIGHTALL_PARALLAXSHADOWS < (1 << 20), "the variant does not fit bits 4-23");
     return ((std::uint32_t) program << 24) | ((std::uint32_t) variantBitsFor(program, variant) << 4)
            | (std::uint32_t) samplingBitsFor(program, sampling);
 }
@@ -437,8 +440,8 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw, int targetSignature)
     // bits 0-18: GLS_*; 20-22 program; 23-24 sampling; 25-26 cull; 27 polygon
     // offset; 28-31 colour mask; 32-47 the program's variant bits (16: 5c's
     // animation variants take lightall to 13); 48-51 the target (format,
-    // sample count); 52-55 the program's high bits; 62-63 5f-B's (below).
-    // 56-61 are free.
+    // sample count); 52-55 the program's high bits; 56-58 the variant's bits
+    // 17-19 (lightall's parallax); 62-63 5f-B's (below). 59-61 are free.
     static_assert(QEACP_PROGRAM_COUNT <= (1 << 7), "program does not fit bits 20-22 + 52-55");
     std::uint64_t key = bits;
     key |= (std::uint64_t) (draw.program & 0x7) << 20;
@@ -454,6 +457,7 @@ std::uint64_t pipelineKey(const qeacpDraw_t& draw, int targetSignature)
     // reversed, pipelineFor), bit 62 a variant's 17th bit (lightall's
     // BOXPARALLAX)
     key |= (std::uint64_t) ((variantBitsFor(draw.program, draw.variant) >> 16) & 0x1) << 62;
+    key |= (std::uint64_t) ((variantBitsFor(draw.program, draw.variant) >> 17) & 0x7) << 56;
     return key;
 }
 
