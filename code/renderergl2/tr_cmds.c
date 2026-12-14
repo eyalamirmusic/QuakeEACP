@@ -529,7 +529,18 @@ void RE_TakeVideoFrame( int width, int height,
 {
 	videoFrameCommand_t	*cmd;
 
+	static qboolean	refusalSaid;
+
 	if( !tr.registered ) {
+		return;
+	}
+
+	// the Web: no readback inside a frame, so every frame would be all zeros
+	if( !RHI_SupportsReadback() ) {
+		if( !refusalSaid ) {
+			ri.Printf( PRINT_WARNING, "video: the GPU cannot be read back here (the Web), no frames written\n" );
+			refusalSaid = qtrue;
+		}
 		return;
 	}
 

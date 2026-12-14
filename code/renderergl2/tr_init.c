@@ -643,8 +643,25 @@ void R_LevelShot( void ) {
 	ri.Printf( PRINT_ALL, "Wrote %s\n", checkname );
 }
 
-/* 
-================== 
+/*
+==================
+R_ScreenShotRefused
+
+The Web: no readback inside a frame (eacp's Device::supportsReadback), so a
+screenshot or levelshot would be all zeros. Says so and writes nothing.
+==================
+*/
+static qboolean R_ScreenShotRefused( const char *command ) {
+	if ( RHI_SupportsReadback() ) {
+		return qfalse;
+	}
+
+	ri.Printf( PRINT_WARNING, "%s: the GPU cannot be read back here (the Web), nothing written\n", command );
+	return qtrue;
+}
+
+/*
+==================
 R_ScreenShot_f
 
 screenshot
@@ -659,6 +676,10 @@ void R_ScreenShot_f (void) {
 	char	checkname[MAX_OSPATH];
 	static	int	lastNumber = -1;
 	qboolean	silent;
+
+	if ( R_ScreenShotRefused( "screenshot" ) ) {
+		return;
+	}
 
 	if ( !strcmp( ri.Cmd_Argv(1), "levelshot" ) ) {
 		R_LevelShot();
@@ -712,6 +733,10 @@ void R_ScreenShotJPEG_f (void) {
 	char		checkname[MAX_OSPATH];
 	static	int	lastNumber = -1;
 	qboolean	silent;
+
+	if ( R_ScreenShotRefused( "screenshotJPEG" ) ) {
+		return;
+	}
 
 	if ( !strcmp( ri.Cmd_Argv(1), "levelshot" ) ) {
 		R_LevelShot();
