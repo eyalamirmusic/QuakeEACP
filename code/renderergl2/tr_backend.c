@@ -1031,6 +1031,20 @@ const void	*RB_DrawBuffer( const void *data ) {
 	return (const void *)(cmd + 1);
 }
 
+static qboolean IsDepthInternalFormat( int internalFormat )
+{
+	switch ( internalFormat )
+	{
+		case GL_DEPTH_COMPONENT:
+		case GL_DEPTH_COMPONENT16_ARB:
+		case GL_DEPTH_COMPONENT24_ARB:
+		case GL_DEPTH_COMPONENT32_ARB:
+			return qtrue;
+		default:
+			return qfalse;
+	}
+}
+
 /*
 ===============
 RB_ShowImages
@@ -1057,6 +1071,15 @@ void RB_ShowImages( void ) {
 
 	for ( i=0 ; i<tr.numImages ; i++ ) {
 		image = tr.images[i];
+
+		// Depth images are skipped (their tile stays clear). GL sampled them
+		// as luminance; on eacp a depth image is a render target's depth
+		// plane, and one nothing has drawn into yet (every one of them at
+		// RE_EndRegistration, the sun's cascades until a sun shadow is
+		// drawn) has no defined contents to sample: Vulkan's
+		// VUID-vkCmdDraw-None-09600, the image still in UNDEFINED.
+		if ( IsDepthInternalFormat( image->internalFormat ) )
+			continue;
 
 		w = glConfig.vidWidth / 20;
 		h = glConfig.vidHeight / 15;
