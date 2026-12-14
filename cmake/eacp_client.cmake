@@ -35,8 +35,8 @@ include(sound_makeasound)
 
 set(EACP_CLIENT_BINARY ${CLIENT_NAME}-eacp)
 
-# ioq3's client sources less sdl/sdl_input.c and sdl/sdl_snd.c, and less
-# OpenAL (qal.c; USE_OPENAL is never defined).
+# ioq3's client sources: the software mixer only (no OpenAL), input and the
+# sound device in code/eacp/.
 set(EACP_ENGINE_CLIENT_SOURCES
     ${SOURCE_DIR}/client/cl_cgame.c
     ${SOURCE_DIR}/client/cl_cin.c
@@ -49,7 +49,6 @@ set(EACP_ENGINE_CLIENT_SOURCES
     ${SOURCE_DIR}/client/cl_scrn.c
     ${SOURCE_DIR}/client/cl_ui.c
     ${SOURCE_DIR}/client/cl_avi.c
-    ${SOURCE_DIR}/client/snd_altivec.c
     ${SOURCE_DIR}/client/snd_adpcm.c
     ${SOURCE_DIR}/client/snd_dma.c
     ${SOURCE_DIR}/client/snd_mem.c
@@ -60,8 +59,6 @@ set(EACP_ENGINE_CLIENT_SOURCES
     ${SOURCE_DIR}/client/snd_codec_wav.c
     ${SOURCE_DIR}/client/snd_codec_ogg.c
     ${SOURCE_DIR}/client/snd_codec_opus.c
-    # Built without USE_OPENAL: S_AL_Init's stub, which snd_main.c calls
-    ${SOURCE_DIR}/client/snd_openal.c
     ${CLIENT_PLATFORM_SOURCES}
 )
 

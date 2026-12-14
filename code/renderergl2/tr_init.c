@@ -37,10 +37,6 @@ glstate_t	glState;
 static void GfxInfo_f( void );
 static void GfxMemInfo_f( void );
 
-#ifdef USE_RENDERER_DLOPEN
-cvar_t  *com_altivec;
-#endif
-
 cvar_t	*r_flareSize;
 cvar_t	*r_flareFade;
 cvar_t	*r_flareCoeff;
@@ -264,12 +260,6 @@ static void InitOpenGL( void )
 	{
 		GLimp_Init( qfalse );
 		RHI_InitCapabilities();
-	}
-
-	// check for GLSL function textureCubeLod()
-	if ( r_cubeMapping->integer && !QGL_VERSION_ATLEAST( 3, 0 ) ) {
-		ri.Printf( PRINT_WARNING, "WARNING: Disabled r_cubeMapping because it requires OpenGL 3.0\n" );
-		ri.Cvar_Set( "r_cubeMapping", "0" );
 	}
 
 	// set default state
@@ -1060,9 +1050,6 @@ R_Register
 */
 void R_Register( void ) 
 {
-	#ifdef USE_RENDERER_DLOPEN
-	com_altivec = ri.Cvar_Get("com_altivec", "1", CVAR_ARCHIVE);
-	#endif	
 
 	//
 	// latched and archived variables
@@ -1493,11 +1480,7 @@ GetRefAPI
 
 @@@@@@@@@@@@@@@@@@@@@
 */
-#ifdef USE_RENDERER_DLOPEN
-Q_EXPORT refexport_t* QDECL GetRefAPI ( int apiVersion, refimport_t *rimp ) {
-#else
 refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
-#endif
 
 	static refexport_t	re;
 

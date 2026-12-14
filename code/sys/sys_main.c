@@ -39,19 +39,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // ioquake3-eacp: eacp owns the window and the loop (code/eacp/), no SDL
 #	include <setjmp.h>
 #	include "../eacp/eacp_bridge.h"
-#	if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#	if defined(_MSC_VER) && defined(_M_X64)
 #		include <intrin.h>
-#	elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#	elif (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
 #		include <cpuid.h>
 #	endif
-#elif !defined(DEDICATED)
-#ifdef USE_INTERNAL_SDL_HEADERS
-#	include "SDL.h"
-#	include "SDL_cpuinfo.h"
-#else
-#	include <SDL.h>
-#	include <SDL_cpuinfo.h>
-#endif
 #endif
 
 #include "sys_local.h"
@@ -125,14 +117,6 @@ Restart the input subsystem
 */
 void Sys_In_Restart_f( void )
 {
-#if !defined(DEDICATED) && !defined(QEACP_HOST)
-	if( !SDL_WasInit( SDL_INIT_VIDEO ) )
-	{
-		Com_Printf( "in_restart: Cannot restart input while video is shutdown\n" );
-		return;
-	}
-#endif
-
 	IN_Restart( );
 }
 
@@ -157,7 +141,7 @@ char *Sys_GetClipboardData(void)
 {
 #ifdef DEDICATED
 	return NULL;
-#elif defined(QEACP_HOST)
+#else
 	char *data = NULL;
 	const char *cliptext = QEACP_Host_GetClipboardText( );
 
@@ -169,23 +153,6 @@ char *Sys_GetClipboardData(void)
 
 		// find first listed char and set to '\0'
 		strtok( data, "\n\r\b" );
-	}
-	return data;
-#else
-	char *data = NULL;
-	char *cliptext;
-
-	if ( ( cliptext = SDL_GetClipboardText() ) != NULL ) {
-		if ( cliptext[0] != '\0' ) {
-			size_t bufsize = strlen( cliptext ) + 1;
-
-			data = Z_Malloc( bufsize );
-			Q_strncpyz( data, cliptext, bufsize );
-
-			// find first listed char and set to '\0'
-			strtok( data, "\n\r\b" );
-		}
-		SDL_free( cliptext );
 	}
 	return data;
 #endif
@@ -339,10 +306,6 @@ static Q_NO_RETURN void Sys_Exit( int exitCode )
 {
 	CON_Shutdown( );
 
-#if !defined(DEDICATED) && !defined(QEACP_HOST)
-	SDL_Quit( );
-#endif
-
 	if( exitCode < 2 && com_fullyInitialized )
 	{
 		// Normal exit
@@ -387,9 +350,9 @@ cpuFeatures_t Sys_GetProcessorFeatures( void )
 	cpuFeatures_t features = 0;
 
 #if defined(QEACP_HOST)
-	// What SDL_Has* answered, from CPUID directly. Only the VM's altivec path
-	// and Com_Init's printout read these.
-#	if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+	// From CPUID directly (x86_64; none on arm64). Only Com_Init's printout
+	// reads these.
+#	if defined(_MSC_VER) && defined(_M_X64)
 	int regs[ 4 ];
 
 	__cpuid( regs, 0 );
@@ -411,7 +374,7 @@ cpuFeatures_t Sys_GetProcessorFeatures( void )
 		__cpuid( regs, 0x80000001 );
 		if( (unsigned int)regs[ 3 ] & ( 1u << 31 ) ) features |= CF_3DNOW;
 	}
-#	elif (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#	elif (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
 	unsigned int eax, ebx, ecx, edx;
 
 	if( __get_cpuid( 1, &eax, &ebx, &ecx, &edx ) )
@@ -424,16 +387,7 @@ cpuFeatures_t Sys_GetProcessorFeatures( void )
 
 	if( __get_cpuid( 0x80000001, &eax, &ebx, &ecx, &edx ) && ( edx & ( 1u << 31 ) ) )
 		features |= CF_3DNOW;
-#	elif defined(__ALTIVEC__)
-	features |= CF_ALTIVEC;
 #	endif
-#elif !defined(DEDICATED)
-	if( SDL_HasRDTSC( ) )      features |= CF_RDTSC;
-	if( SDL_Has3DNow( ) )      features |= CF_3DNOW;
-	if( SDL_HasMMX( ) )        features |= CF_MMX;
-	if( SDL_HasSSE( ) )        features |= CF_SSE;
-	if( SDL_HasSSE2( ) )       features |= CF_SSE2;
-	if( SDL_HasAltiVec( ) )    features |= CF_ALTIVEC;
 #endif
 
 	return features;
@@ -893,34 +847,6 @@ int main( int argc, char **argv )
 
 #ifdef USE_AUTOUPDATER
 	Sys_LaunchAutoupdater(argc, argv);
-#endif
-
-#if !defined(DEDICATED) && !defined(QEACP_HOST)
-	// SDL version check
-
-	// Compile time
-#	if !SDL_VERSION_ATLEAST(MINSDL_MAJOR,MINSDL_MINOR,MINSDL_PATCH)
-#		error A more recent version of SDL is required
-#	endif
-
-	// Run time
-	SDL_version ver;
-	SDL_GetVersion( &ver );
-
-#define MINSDL_VERSION \
-	XSTRING(MINSDL_MAJOR) "." \
-	XSTRING(MINSDL_MINOR) "." \
-	XSTRING(MINSDL_PATCH)
-
-	if( SDL_VERSIONNUM( ver.major, ver.minor, ver.patch ) <
-			SDL_VERSIONNUM( MINSDL_MAJOR, MINSDL_MINOR, MINSDL_PATCH ) )
-	{
-		Sys_Dialog( DT_ERROR, va( "SDL version " MINSDL_VERSION " or greater is required, "
-			"but only version %d.%d.%d was found. You may be able to obtain a more recent copy "
-			"from https://www.libsdl.org/.", ver.major, ver.minor, ver.patch ), "SDL Library Too Old" );
-
-		Sys_Exit( 1 );
-	}
 #endif
 
 	Sys_PlatformInit( );

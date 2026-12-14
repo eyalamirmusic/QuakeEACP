@@ -24,7 +24,7 @@ tr_null.c - a renderer that draws nothing, for ioquake3-eacp until the eacp
 backend of renderergl2 exists (plan.md Phase 4's "null RHI", one level up).
 
 It is linked statically in place of renderergl2 (GetRefAPI is called
-directly; USE_RENDERER_DLOPEN is off for the eacp client) and answers the
+directly; renderers are never DLLs) and answers the
 whole refexport_t the way a real renderer would answer it for the engine's
 sake, without a GPU:
 
