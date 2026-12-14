@@ -34,7 +34,31 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #include "tr_gate.h"
+
+#ifdef __EMSCRIPTEN__
+/*
+The Web: a page cannot read a frame back inside it (eacp waits for the GPU
+only on main()'s stack, never in the animation frame the engine runs in), so
+R_GateEndFrame reads nothing there. It names the frame to the page instead,
+Module.qeacpGateFrame(frame, width, height, writePng), and has the backend
+show it without the gamma ramp (r_gatePresentRaw, read and cleared by
+renderergl2/eacp/tr_rhi_eacp.cpp as it presents), so the canvas then holds
+what RB_ReadPixels reads on the desktops. The page reads the canvas back once
+the frame is drawn, in the same task (regression/web/, which hashes the
+frames and writes the PNGs as this file does).
+*/
+int r_gatePresentRaw;
+
+EM_JS( void, R_GateWebFrame, ( int frame, int width, int height, int writePng ), {
+	if ( typeof Module['qeacpGateFrame'] === 'function' )
+		Module['qeacpGateFrame']( frame, width, height, !!writePng );
+} );
+#endif
 
 cvar_t *r_gateCapture;
 static cvar_t *r_gateCaptureEvery;
@@ -345,6 +369,18 @@ void R_GateEndFrame( gateReadPixels_t readPixels ) {
 		return;
 	}
 	gateWorldScene = qfalse;
+
+#ifdef __EMSCRIPTEN__
+	// read from the canvas by the page (above); no files written here
+	(void)readPixels;
+	(void)rowLen;
+	(void)offset;
+	r_gatePresentRaw = 1;
+	R_GateWebFrame( gateFrame, width, height,
+		r_gateCaptureEvery->integer > 0 && gateFrame % r_gateCaptureEvery->integer == 0 );
+	gateFrame++;
+	return;
+#endif
 
 	// a new directory restarts the frame count; reopening the same one after
 	// RE_Shutdown (map change) continues it
