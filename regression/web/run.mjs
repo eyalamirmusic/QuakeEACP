@@ -36,7 +36,10 @@
 //                       path
 //   --assets <dir>      gate, scene: files put in demoq3 before main()
 //                       (gate.sh scene's --assets)
-//   --size <WxH>        the window (gate, scene: 640x480; otherwise 1280x720)
+//   --withhold <name>   a WebGPU feature left out of the device's request
+//                       (Module.eacpWebGPUWithheldFeatures; repeatable), e.g.
+//                       texture-compression-bc for the BC decode path
+//   --size <WxH>       the window (gate, scene: 640x480; otherwise 1280x720)
 //   --timeout <n>       give up after n seconds (300)
 //   --headful           a visible window instead of headless
 //   --base <path>       serve the site under this path only (/QuakeEACP/, as
@@ -102,7 +105,7 @@ function die(message)
 function parse(argv)
 {
     const options = {mode: argv[0], seconds: 20, every: 5, map: 'q3dm1', profile: 'default',
-                     sets: [], timeout: 300, headful: false, size: null};
+                     sets: [], withhold: [], timeout: 300, headful: false, size: null};
 
     if (!['smoke', 'gate', 'shots', 'scene'].includes(options.mode))
         die('usage: run.mjs <smoke|gate|shots|scene> --site <dir> --data <pak0.pk3> [options]');
@@ -129,6 +132,7 @@ function parse(argv)
                                                                    : path.join(scenes, `${options.scene}.cfg`);
                 break;
             case '--assets': options.assets = path.resolve(value()); break;
+            case '--withhold': options.withhold.push(value()); break;
             case '--size': options.size = value(); break;
             case '--timeout': options.timeout = Number(value()); break;
             case '--headful': options.headful = true; break;
@@ -664,6 +668,7 @@ function harnessScript(options)
         qeacpGateFrame: (frame, width, height, writePng) =>
             afterSubmit.push(() => capture(frame, width, height, writePng)),
         onExit: code => { state.exited = code; },
+        ${options.withhold.length ? `eacpWebGPUWithheldFeatures: ${JSON.stringify(options.withhold)},` : ''}
     };
     const count = () => { state.frames++; requestAnimationFrame(count); };
     requestAnimationFrame(count);
@@ -776,7 +781,8 @@ async function main()
                          [`label=${path.basename(options.out)}`,
                           options.mode === 'scene' ? `mode=scene ${options.scene}` : `profile=${options.profile}`,
                           ...(options.assets ? [`assets=${options.assets}`] : []),
-                          ...options.sets.map(set => `set=${set}`), `box=web-${options.browser}`,
+                          ...options.sets.map(set => `set=${set}`),
+                          ...options.withhold.map(name => `withhold=${name}`), `box=web-${options.browser}`,
                           `date=${new Date().toISOString()}`, `frames=${hashes.length}`,
                           `seconds=${Math.round((Date.now() - started) / 1000)}`, `exit=${last.exited}`,
                           `webgpu_errors=${webgpuErrors}`, ...last.errors.map(e => `error=${e}`)].join('\n') + '\n');

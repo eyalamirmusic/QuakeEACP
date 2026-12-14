@@ -217,7 +217,17 @@ DDS_PREFIX=dds-vk regression/dds/run.sh all     # export, make, capture, compare
 On another box, copy the work directory's `pk3` there and run `capture` and
 `compare`. On Windows (`gate.ps1`), do what `run.sh`'s `cap` does: a data
 directory per case holding `demoq3\pak0.pk3` (a copy) and the case's pk3,
-named by `QEACP_DEMO_DATA`, and the same `--set`s.
+named by `QEACP_DEMO_DATA`, and the same `--set`s. `cube-rt = cube-l0` holds
+only for cubes exported by the same backend: with another backend's pk3s it
+differs by a level or so (Metal with linux's: 601/800 frames, max 3, worst
+mean 0.047; with its own export, identical), so run `export` and `make` on
+the box for that pair.
+
+On the Web, `regression/web/run.mjs gate` takes a case's pk3 by `--assets`
+(a directory holding `zz-dds-<variant>.pk3`) and the same `--set`s;
+`--withhold texture-compression-bc` gives the decode path (the page's
+device made without BC formats, what `r_eacpBlockCompression 0` stands for
+on the desktops).
 
 ## What is pinned
 
