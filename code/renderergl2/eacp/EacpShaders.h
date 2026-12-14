@@ -368,12 +368,12 @@ struct LightAllProgram final : ShaderProgram
         // parallax depth (r_baseParallax or the stage's parallaxDepth),
         // lightInfo.w r_parallaxMapOffset. The light and deluxe maps keep
         // their own coordinates, as in the GLSL.
-        const bool parallax = has(QEACP_LIGHTALL_PARALLAX) && has(QEACP_LIGHTALL_NORMALMAP);
+        const bool parallaxMap = has(QEACP_LIGHTALL_PARALLAX) && has(QEACP_LIGHTALL_NORMALMAP);
         auto depthAt = [&](const Float2& st) -> Float { return 1.f - sample(normalMap, st).w(); };
 
         Float2 mapCoords = coords.xy(); // the diffuse, normal and specular maps'
 
-        if (parallax)
+        if (parallaxMap)
         {
             auto offsetDir = toTangent(E);
             auto ds = offsetDir.xy() * (-normalScale.w() / offsetDir.z());
@@ -395,7 +395,7 @@ struct LightAllProgram final : ShaderProgram
             auto offsetDir = toTangent(L);
             return lightRay(depthAt, mapCoords, offsetDir.xy() * (normalScale.w() / offsetDir.z()));
         };
-        const bool parallaxShadows = parallax && has(QEACP_LIGHTALL_PARALLAXSHADOWS);
+        const bool parallaxShadows = parallaxMap && has(QEACP_LIGHTALL_PARALLAXSHADOWS);
 
         auto diffuse = sample(diffuseMap, mapCoords);
         auto alpha = diffuse.w() * fragmentColor.w();
