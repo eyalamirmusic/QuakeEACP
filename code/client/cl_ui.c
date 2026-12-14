@@ -1070,6 +1070,12 @@ intptr_t CL_UISystemCalls( intptr_t *args ) {
 		return 0;
 
 	case UI_VERIFY_CDKEY:
+		// Standalone mode (the Q3A demo: com_basegame demoq3 and no baseq3
+		// paks, FS_CheckPak0) never reads or writes a key, so q3_ui would
+		// stop at its CD key menu on every start; the demo had none. Any key
+		// is fine there, as in a STANDALONE build.
+		if ( com_standalone->integer )
+			return qtrue;
 		return CL_CDKeyValidate(VMA(1), VMA(2));
 		
 	default:

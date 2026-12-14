@@ -22,7 +22,8 @@
 //   --chrome <path>     Chrome (default: the usual place on macOS/Linux)
 //   --seconds <n>       smoke/shots: seconds of play after the map loads (20)
 //   --every <n>         shots: seconds between screenshots (5)
-//   --map <name>        smoke/shots: the map (q3dm1)
+//   --map <name>        smoke/shots: the map (q3dm1); none for no map, the
+//                       game's first menu
 //   --profile <name>    gate: default or showcase, as gate.sh
 //   --set <cvar=value>  gate: one more set line for the autoexec (repeatable)
 //   --size <WxH>        the window (gate: 640x480; otherwise 1280x720)
@@ -671,7 +672,7 @@ async function main()
     const query = new URLSearchParams({demoUrl: 'testdata/pak0.pk3'});
     if (options.mode === 'gate')
         ['+demo', 'gate'].forEach(arg => query.append('arg', arg));
-    else
+    else if (options.map !== 'none')
         ['+set', 'sv_pure', '0', '+map', options.map].forEach(arg => query.append('arg', arg));
 
     await browser.start(`${base}/index.html?${query}`, line);
@@ -761,8 +762,8 @@ async function main()
 
     await browser.click();
 
-    // the map loads behind the click
-    let loaded = false;
+    // the map loads behind the click (with none, the menu comes up instead)
+    let loaded = options.map === 'none';
     for (let i = 0; i < 120 && !loaded; i++)
     {
         await wait(500);
