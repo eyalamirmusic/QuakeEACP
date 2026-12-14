@@ -22,37 +22,11 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_glsl.c
 #include "tr_local.h"
 
-
-extern const char *fallbackShader_bokeh_vp;
-extern const char *fallbackShader_bokeh_fp;
-extern const char *fallbackShader_calclevels4x_vp;
-extern const char *fallbackShader_calclevels4x_fp;
-extern const char *fallbackShader_depthblur_vp;
-extern const char *fallbackShader_depthblur_fp;
-extern const char *fallbackShader_dlight_vp;
-extern const char *fallbackShader_dlight_fp;
-extern const char *fallbackShader_down4x_vp;
-extern const char *fallbackShader_down4x_fp;
-extern const char *fallbackShader_fogpass_vp;
-extern const char *fallbackShader_fogpass_fp;
-extern const char *fallbackShader_generic_vp;
-extern const char *fallbackShader_generic_fp;
-extern const char *fallbackShader_lightall_vp;
-extern const char *fallbackShader_lightall_fp;
-extern const char *fallbackShader_pshadow_vp;
-extern const char *fallbackShader_pshadow_fp;
-extern const char *fallbackShader_shadowfill_vp;
-extern const char *fallbackShader_shadowfill_fp;
-extern const char *fallbackShader_shadowmask_vp;
-extern const char *fallbackShader_shadowmask_fp;
-extern const char *fallbackShader_ssao_vp;
-extern const char *fallbackShader_ssao_fp;
-extern const char *fallbackShader_texturecolor_vp;
-extern const char *fallbackShader_texturecolor_fp;
-extern const char *fallbackShader_tonemap_vp;
-extern const char *fallbackShader_tonemap_fp;
-extern const char* fallbackShader_greyscale_vp;
-extern const char* fallbackShader_greyscale_fp;
+// The programs are the eacp RHI's EDSL shaders (renderergl2/eacp/Eacp*Shaders.h),
+// picked by the program's address in tr (tr.genericShader[i] and the like, so
+// by permutation index); there is no GLSL text. The
+// extradefines strings built below name each permutation's GLSL #defines, as
+// upstream's GLSL did, and are kept only as a record of what each index means.
 
 typedef struct uniformInfo_s
 {
@@ -160,299 +134,18 @@ static uniformInfo_t uniformsInfo[] =
 	{ "u_Greyscale", GLSL_FLOAT }
 };
 
-static void GLSL_GetShaderHeader( GLenum shaderType, const GLchar *extra, char *dest, int size )
-{
-	float fbufWidthScale, fbufHeightScale;
-
-	dest[0] = '\0';
-
-	// HACK: abuse the GLSL preprocessor to turn GLSL 1.20 shaders into 1.30 ones
-	if(glRefConfig.glslMajorVersion > 1 || (glRefConfig.glslMajorVersion == 1 && glRefConfig.glslMinorVersion >= 30))
-	{
-		if (RHI_GLESMajorVersion() >= 3 && glRefConfig.glslMajorVersion >= 3)
-			Q_strcat(dest, size, "#version 300 es\n");
-		else if (glRefConfig.glslMajorVersion > 1 || (glRefConfig.glslMajorVersion == 1 && glRefConfig.glslMinorVersion >= 50))
-			Q_strcat(dest, size, "#version 150\n");
-		else
-			Q_strcat(dest, size, "#version 130\n");
-
-		// `extra' may contain #extension which must be directly after #version
-		if (extra)
-		{
-			Q_strcat(dest, size, extra);
-		}
-
-		if (RHI_GLESMajorVersion() >= 2)
-		{
-			Q_strcat(dest, size, "precision mediump float;\n");
-			Q_strcat(dest, size, "precision mediump sampler2DShadow;\n");
-		}
-
-		if(shaderType == GL_VERTEX_SHADER)
-		{
-			Q_strcat(dest, size, "#define attribute in\n");
-			Q_strcat(dest, size, "#define varying out\n");
-		}
-		else
-		{
-			Q_strcat(dest, size, "#define varying in\n");
-
-			Q_strcat(dest, size, "out vec4 out_Color;\n");
-			Q_strcat(dest, size, "#define gl_FragColor out_Color\n");
-			Q_strcat(dest, size, "#define texture2D texture\n");
-			Q_strcat(dest, size, "#define textureCubeLod textureLod\n");
-			Q_strcat(dest, size, "#define shadow2D texture\n");
-		}
-	}
-	else
-	{
-		if (RHI_GLESMajorVersion() >= 2)
-		{
-			Q_strcat(dest, size, "#version 100\n");
-
-			if (extra)
-			{
-				Q_strcat(dest, size, extra);
-			}
-
-			Q_strcat(dest, size, "precision mediump float;\n");
-
-			if (glRefConfig.shadowSamplers)
-			{
-				Q_strcat(dest, size, "precision mediump sampler2DShadow;\n");
-				Q_strcat(dest, size, "#define shadow2D(a,b) shadow2DEXT(a,b)\n");
-			}
-		}
-		else
-		{
-			Q_strcat(dest, size, "#version 120\n");
-
-			if (extra)
-			{
-				Q_strcat(dest, size, extra);
-			}
-
-			Q_strcat(dest, size, "#define shadow2D(a,b) shadow2D(a,b).r\n");
-		}
-	}
-
-	// HACK: add some macros to avoid extra uniforms and save speed and code maintenance
-	//Q_strcat(dest, size,
-	//		 va("#ifndef r_SpecularExponent\n#define r_SpecularExponent %f\n#endif\n", r_specularExponent->value));
-	//Q_strcat(dest, size,
-	//		 va("#ifndef r_SpecularScale\n#define r_SpecularScale %f\n#endif\n", r_specularScale->value));
-	//Q_strcat(dest, size,
-	//       va("#ifndef r_NormalScale\n#define r_NormalScale %f\n#endif\n", r_normalScale->value));
-
-
-	Q_strcat(dest, size, "#ifndef M_PI\n#define M_PI 3.14159265358979323846\n#endif\n");
-
-	//Q_strcat(dest, size, va("#ifndef MAX_SHADOWMAPS\n#define MAX_SHADOWMAPS %i\n#endif\n", MAX_SHADOWMAPS));
-
-	Q_strcat(dest, size,
-					 va("#ifndef deformGen_t\n"
-						"#define deformGen_t\n"
-						"#define DGEN_WAVE_SIN %i\n"
-						"#define DGEN_WAVE_SQUARE %i\n"
-						"#define DGEN_WAVE_TRIANGLE %i\n"
-						"#define DGEN_WAVE_SAWTOOTH %i\n"
-						"#define DGEN_WAVE_INVERSE_SAWTOOTH %i\n"
-						"#define DGEN_BULGE %i\n"
-						"#define DGEN_MOVE %i\n"
-						"#endif\n",
-						DGEN_WAVE_SIN,
-						DGEN_WAVE_SQUARE,
-						DGEN_WAVE_TRIANGLE,
-						DGEN_WAVE_SAWTOOTH,
-						DGEN_WAVE_INVERSE_SAWTOOTH,
-						DGEN_BULGE,
-						DGEN_MOVE));
-
-	Q_strcat(dest, size,
-					 va("#ifndef tcGen_t\n"
-						"#define tcGen_t\n"
-						"#define TCGEN_LIGHTMAP %i\n"
-						"#define TCGEN_TEXTURE %i\n"
-						"#define TCGEN_ENVIRONMENT_MAPPED %i\n"
-						"#define TCGEN_FOG %i\n"
-						"#define TCGEN_VECTOR %i\n"
-						"#endif\n",
-						TCGEN_LIGHTMAP,
-						TCGEN_TEXTURE,
-						TCGEN_ENVIRONMENT_MAPPED,
-						TCGEN_FOG,
-						TCGEN_VECTOR));
-
-	Q_strcat(dest, size,
-					 va("#ifndef colorGen_t\n"
-						"#define colorGen_t\n"
-						"#define CGEN_LIGHTING_DIFFUSE %i\n"
-						"#endif\n",
-						CGEN_LIGHTING_DIFFUSE));
-
-	Q_strcat(dest, size,
-							 va("#ifndef alphaGen_t\n"
-								"#define alphaGen_t\n"
-								"#define AGEN_LIGHTING_SPECULAR %i\n"
-								"#define AGEN_PORTAL %i\n"
-								"#endif\n",
-								AGEN_LIGHTING_SPECULAR,
-								AGEN_PORTAL));
-
-	fbufWidthScale = 1.0f / ((float)glConfig.vidWidth);
-	fbufHeightScale = 1.0f / ((float)glConfig.vidHeight);
-	Q_strcat(dest, size,
-			 va("#ifndef r_FBufScale\n#define r_FBufScale vec2(%f, %f)\n#endif\n", fbufWidthScale, fbufHeightScale));
-
-	if (r_pbr->integer)
-		Q_strcat(dest, size, "#define USE_PBR\n");
-
-	if (r_cubeMapping->integer)
-	{
-		int cubeMipSize = r_cubemapSize->integer;
-		int numRoughnessMips = 0;
-
-		while (cubeMipSize)
-		{
-			cubeMipSize >>= 1;
-			numRoughnessMips++;
-		}
-		numRoughnessMips = MAX(1, numRoughnessMips - 2);
-		Q_strcat(dest, size, va("#define ROUGHNESS_MIPS float(%d)\n", numRoughnessMips));
-	}
-
-	// OK we added a lot of stuff but if we do something bad in the GLSL shaders then we want the proper line
-	// so we have to reset the line counting
-	Q_strcat(dest, size, "#line 0\n");
-}
-
-static int GLSL_LoadGPUShaderText(const char *name, const char *fallback,
-	GLenum shaderType, char *dest, int destSize)
-{
-	char            filename[MAX_QPATH];
-	GLchar      *buffer = NULL;
-	const GLchar *shaderText = NULL;
-	int             size;
-	int             result;
-
-	if(shaderType == GL_VERTEX_SHADER)
-	{
-		Com_sprintf(filename, sizeof(filename), "glsl/%s_vp.glsl", name);
-	}
-	else
-	{
-		Com_sprintf(filename, sizeof(filename), "glsl/%s_fp.glsl", name);
-	}
-
-	if ( r_externalGLSL->integer ) {
-		size = ri.FS_ReadFile(filename, (void **)&buffer);
-	} else {
-		size = 0;
-		buffer = NULL;
-	}
-
-	if(!buffer)
-	{
-		if (fallback)
-		{
-			ri.Printf(PRINT_DEVELOPER, "...loading built-in '%s'\n", filename);
-			shaderText = fallback;
-			size = strlen(shaderText);
-		}
-		else
-		{
-			ri.Printf(PRINT_DEVELOPER, "couldn't load '%s'\n", filename);
-			return 0;
-		}
-	}
-	else
-	{
-		ri.Printf(PRINT_DEVELOPER, "...loading '%s'\n", filename);
-		shaderText = buffer;
-	}
-
-	if (size > destSize)
-	{
-		result = 0;
-	}
-	else
-	{
-		Q_strncpyz(dest, shaderText, size + 1);
-		result = 1;
-	}
-
-	if (buffer)
-	{
-		ri.FS_FreeFile(buffer);
-	}
-	
-	return result;
-}
-
-static int GLSL_InitGPUShader2(shaderProgram_t * program, const char *name, int attribs, const char *vpCode, const char *fpCode)
+static int GLSL_InitGPUShader(shaderProgram_t * program, const char *name, int attribs)
 {
 	ri.Printf(PRINT_DEVELOPER, "------- GPU shader -------\n");
 
 	if(strlen(name) >= MAX_QPATH)
 	{
-		ri.Error(ERR_DROP, "GLSL_InitGPUShader2: \"%s\" is too long", name);
+		ri.Error(ERR_DROP, "GLSL_InitGPUShader: \"%s\" is too long", name);
 	}
 
 	Q_strncpyz(program->name, name, sizeof(program->name));
 
-	return RHI_CreateProgram(program, attribs, vpCode, fpCode);
-}
-
-static int GLSL_InitGPUShader(shaderProgram_t * program, const char *name,
-	int attribs, qboolean fragmentShader, const GLchar *extra, qboolean addHeader,
-	const char *fallback_vp, const char *fallback_fp)
-{
-	char vpCode[32000];
-	char fpCode[32000];
-	char *postHeader;
-	int size;
-	int result;
-
-	size = sizeof(vpCode);
-	if (addHeader)
-	{
-		GLSL_GetShaderHeader(GL_VERTEX_SHADER, extra, vpCode, size);
-		postHeader = &vpCode[strlen(vpCode)];
-		size -= strlen(vpCode);
-	}
-	else
-	{
-		postHeader = &vpCode[0];
-	}
-
-	if (!GLSL_LoadGPUShaderText(name, fallback_vp, GL_VERTEX_SHADER, postHeader, size))
-	{
-		return 0;
-	}
-
-	if (fragmentShader)
-	{
-		size = sizeof(fpCode);
-		if (addHeader)
-		{
-			GLSL_GetShaderHeader(GL_FRAGMENT_SHADER, extra, fpCode, size);
-			postHeader = &fpCode[strlen(fpCode)];
-			size -= strlen(fpCode);
-		}
-		else
-		{
-			postHeader = &fpCode[0];
-		}
-
-		if (!GLSL_LoadGPUShaderText(name, fallback_fp, GL_FRAGMENT_SHADER, postHeader, size))
-		{
-			return 0;
-		}
-	}
-
-	result = GLSL_InitGPUShader2(program, name, attribs, vpCode, fragmentShader ? fpCode : NULL);
-
-	return result;
+	return RHI_CreateProgram(program, attribs);
 }
 
 void GLSL_InitUniforms(shaderProgram_t *program)
@@ -790,7 +483,7 @@ void GLSL_InitGPUShaders(void)
 		if (i & GENERICDEF_USE_RGBAGEN)
 			Q_strcat(extradefines, 1024, "#define USE_RGBAGEN\n");
 
-		if (!GLSL_InitGPUShader(&tr.genericShader[i], "generic", attribs, qtrue, extradefines, qtrue, fallbackShader_generic_vp, fallbackShader_generic_fp))
+		if (!GLSL_InitGPUShader(&tr.genericShader[i], "generic", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load generic shader!");
 		}
@@ -808,7 +501,7 @@ void GLSL_InitGPUShaders(void)
 
 	attribs = ATTR_POSITION | ATTR_TEXCOORD;
 
-	if (!GLSL_InitGPUShader(&tr.textureColorShader, "texturecolor", attribs, qtrue, extradefines, qtrue, fallbackShader_texturecolor_vp, fallbackShader_texturecolor_fp))
+	if (!GLSL_InitGPUShader(&tr.textureColorShader, "texturecolor", attribs))
 	{
 		ri.Error(ERR_FATAL, "Could not load texturecolor shader!");
 	}
@@ -849,7 +542,7 @@ void GLSL_InitGPUShaders(void)
 			attribs |= ATTR_BONE_INDEXES | ATTR_BONE_WEIGHTS;
 		}
 
-		if (!GLSL_InitGPUShader(&tr.fogShader[i], "fogpass", attribs, qtrue, extradefines, qtrue, fallbackShader_fogpass_vp, fallbackShader_fogpass_fp))
+		if (!GLSL_InitGPUShader(&tr.fogShader[i], "fogpass", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load fogpass shader!");
 		}
@@ -871,7 +564,7 @@ void GLSL_InitGPUShaders(void)
 			Q_strcat(extradefines, 1024, "#define USE_DEFORM_VERTEXES\n");
 		}
 
-		if (!GLSL_InitGPUShader(&tr.dlightShader[i], "dlight", attribs, qtrue, extradefines, qtrue, fallbackShader_dlight_vp, fallbackShader_dlight_fp))
+		if (!GLSL_InitGPUShader(&tr.dlightShader[i], "dlight", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load dlight shader!");
 		}
@@ -1029,7 +722,7 @@ void GLSL_InitGPUShaders(void)
 			attribs |= ATTR_BONE_INDEXES | ATTR_BONE_WEIGHTS;
 		}
 
-		if (!GLSL_InitGPUShader(&tr.lightallShader[i], "lightall", attribs, qtrue, extradefines, qtrue, fallbackShader_lightall_vp, fallbackShader_lightall_fp))
+		if (!GLSL_InitGPUShader(&tr.lightallShader[i], "lightall", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load lightall shader!");
 		}
@@ -1076,7 +769,7 @@ void GLSL_InitGPUShaders(void)
 			attribs |= ATTR_BONE_INDEXES | ATTR_BONE_WEIGHTS;
 		}
 
-		if (!GLSL_InitGPUShader(&tr.shadowmapShader[i], "shadowfill", attribs, qtrue, extradefines, qtrue, fallbackShader_shadowfill_vp, fallbackShader_shadowfill_fp))
+		if (!GLSL_InitGPUShader(&tr.shadowmapShader[i], "shadowfill", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load shadowfill shader!");
 		}
@@ -1092,7 +785,7 @@ void GLSL_InitGPUShaders(void)
 
 	Q_strcat(extradefines, 1024, "#define USE_PCF\n#define USE_DISCARD\n");
 
-	if (!GLSL_InitGPUShader(&tr.pshadowShader, "pshadow", attribs, qtrue, extradefines, qtrue, fallbackShader_pshadow_vp, fallbackShader_pshadow_fp))
+	if (!GLSL_InitGPUShader(&tr.pshadowShader, "pshadow", attribs))
 	{
 		ri.Error(ERR_FATAL, "Could not load pshadow shader!");
 	}
@@ -1109,7 +802,7 @@ void GLSL_InitGPUShaders(void)
 	attribs = ATTR_POSITION | ATTR_TEXCOORD;
 	extradefines[0] = '\0';
 
-	if (!GLSL_InitGPUShader(&tr.down4xShader, "down4x", attribs, qtrue, extradefines, qtrue, fallbackShader_down4x_vp, fallbackShader_down4x_fp))
+	if (!GLSL_InitGPUShader(&tr.down4xShader, "down4x", attribs))
 	{
 		ri.Error(ERR_FATAL, "Could not load down4x shader!");
 	}
@@ -1126,7 +819,7 @@ void GLSL_InitGPUShaders(void)
 	attribs = ATTR_POSITION | ATTR_TEXCOORD;
 	extradefines[0] = '\0';
 
-	if (!GLSL_InitGPUShader(&tr.bokehShader, "bokeh", attribs, qtrue, extradefines, qtrue, fallbackShader_bokeh_vp, fallbackShader_bokeh_fp))
+	if (!GLSL_InitGPUShader(&tr.bokehShader, "bokeh", attribs))
 	{
 		ri.Error(ERR_FATAL, "Could not load bokeh shader!");
 	}
@@ -1143,7 +836,7 @@ void GLSL_InitGPUShaders(void)
 	attribs = ATTR_POSITION | ATTR_TEXCOORD;
 	extradefines[0] = '\0';
 
-	if (!GLSL_InitGPUShader(&tr.tonemapShader, "tonemap", attribs, qtrue, extradefines, qtrue, fallbackShader_tonemap_vp, fallbackShader_tonemap_fp))
+	if (!GLSL_InitGPUShader(&tr.tonemapShader, "tonemap", attribs))
 	{
 		ri.Error(ERR_FATAL, "Could not load tonemap shader!");
 	}
@@ -1166,7 +859,7 @@ void GLSL_InitGPUShaders(void)
 		if (!i)
 			Q_strcat(extradefines, 1024, "#define FIRST_PASS\n");
 
-		if (!GLSL_InitGPUShader(&tr.calclevels4xShader[i], "calclevels4x", attribs, qtrue, extradefines, qtrue, fallbackShader_calclevels4x_vp, fallbackShader_calclevels4x_fp))
+		if (!GLSL_InitGPUShader(&tr.calclevels4xShader[i], "calclevels4x", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load calclevels4x shader!");
 		}
@@ -1205,7 +898,7 @@ void GLSL_InitGPUShaders(void)
 		Q_strcat(extradefines, 1024, va("#define r_shadowMapSize %f\n", r_shadowMapSize->value));
 		Q_strcat(extradefines, 1024, va("#define r_shadowCascadeZFar %f\n", r_shadowCascadeZFar->value));
 
-		if (!GLSL_InitGPUShader(&tr.shadowmaskShader, "shadowmask", attribs, qtrue, extradefines, qtrue, fallbackShader_shadowmask_vp, fallbackShader_shadowmask_fp))
+		if (!GLSL_InitGPUShader(&tr.shadowmaskShader, "shadowmask", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load shadowmask shader!");
 		}
@@ -1224,8 +917,7 @@ void GLSL_InitGPUShaders(void)
 	}
 
 
-	if (!GLSL_InitGPUShader(&tr.greyscaleShader, "greyscale", attribs, qtrue, extradefines, qtrue,
-		fallbackShader_greyscale_vp, fallbackShader_greyscale_fp))
+	if (!GLSL_InitGPUShader(&tr.greyscaleShader, "greyscale", attribs))
 	{
 		ri.Error(ERR_FATAL, "Unable to load greyscale shader");
 	}
@@ -1248,7 +940,7 @@ void GLSL_InitGPUShaders(void)
 			Q_strcat(extradefines, 1024, "#extension GL_OES_standard_derivatives : enable\n");
 		}
 
-		if (!GLSL_InitGPUShader(&tr.ssaoShader, "ssao", attribs, qtrue, extradefines, qtrue, fallbackShader_ssao_vp, fallbackShader_ssao_fp))
+		if (!GLSL_InitGPUShader(&tr.ssaoShader, "ssao", attribs))
 		{
 			ri.Error(ERR_FATAL, "Could not load ssao shader!");
 		}
@@ -1281,7 +973,7 @@ void GLSL_InitGPUShaders(void)
 				Q_strcat(extradefines, 1024, "#define USE_DEPTH\n");
 
 
-			if (!GLSL_InitGPUShader(&tr.depthBlurShader[i], "depthBlur", attribs, qtrue, extradefines, qtrue, fallbackShader_depthblur_vp, fallbackShader_depthblur_fp))
+			if (!GLSL_InitGPUShader(&tr.depthBlurShader[i], "depthBlur", attribs))
 			{
 				ri.Error(ERR_FATAL, "Could not load depthBlur shader!");
 			}
@@ -1301,7 +993,7 @@ void GLSL_InitGPUShaders(void)
 	attribs = ATTR_POSITION | ATTR_TEXCOORD;
 	extradefines[0] = '\0';
 
-	if (!GLSL_InitGPUShader(&tr.testcubeShader, "testcube", attribs, qtrue, extradefines, qtrue, NULL, NULL))
+	if (!GLSL_InitGPUShader(&tr.testcubeShader, "testcube", attribs))
 	{
 		ri.Error(ERR_FATAL, "Could not load testcube shader!");
 	}

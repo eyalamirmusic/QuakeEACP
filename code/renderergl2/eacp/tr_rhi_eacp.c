@@ -1273,10 +1273,6 @@ void RHI_SetTextureAnisotropy( GLuint texture, GLenum target, int anisotropy )
 {
 }
 
-void RHI_SetTextureDepthLuminance( GLuint texture, GLenum target )
-{
-}
-
 void RHI_SetTextureCompare( GLuint texture, GLenum target )
 {
 }
@@ -2805,7 +2801,7 @@ and the draw reads the cache.
 ====================================================================
 */
 
-int RHI_CreateProgram( shaderProgram_t *program, int attribs, const char *vpCode, const char *fpCode )
+int RHI_CreateProgram( shaderProgram_t *program, int attribs )
 {
 	int i;
 

@@ -2,10 +2,9 @@
 # its eacp RHI (code/renderergl2/eacp/) in place of the GL one, linked into the
 # eacp client - never a DLL, for the reason eacp_client.cmake gives.
 #
-# The GL renderer libraries (renderer_opengl1/2, on SDL) are no longer built;
-# this is renderergl2's only build. The GLSL is still stringified (into a
-# directory of its own) because tr_glsl.c assembles every program's text and
-# keys its permutations off it, though the eacp RHI compiles none of it.
+# This is renderergl2's only build: there is no GL renderer, no GLSL and no GL
+# header. The programs are the eacp RHI's EDSL shaders; the GL enums the
+# renderer's C still uses as its vocabulary are in renderercommon/tr_gltypes.h.
 #
 # Defines, for the caller (eacp_client.cmake):
 #   QEACP_RENDERER_GL2_TARGET   object library with the renderer's C
@@ -63,47 +62,17 @@ set(QEACP_RENDERER_GL2_CXX
     ${SOURCE_DIR}/renderergl2/eacp/tr_eacp_bridge.h
 )
 
-file(GLOB _qeacp_glsl ${SOURCE_DIR}/renderergl2/glsl/*.glsl)
-set(_qeacp_shaders_dir ${CMAKE_BINARY_DIR}/shaders-eacp.dir)
-file(MAKE_DIRECTORY ${_qeacp_shaders_dir})
-
-set(_qeacp_shader_c_sources)
-foreach(_shader IN LISTS _qeacp_glsl)
-    get_filename_component(_name ${_shader} NAME_WE)
-    set(_out ${_qeacp_shaders_dir}/${_name}.c)
-
-    add_custom_command(
-        OUTPUT ${_out}
-        COMMAND ${CMAKE_COMMAND}
-            -DINPUT_FILE=${_shader}
-            -DOUTPUT_FILE=${_out}
-            -DSHADER_NAME=${_name}
-            -P ${CMAKE_SOURCE_DIR}/cmake/utils/stringify_shader.cmake
-        DEPENDS ${_shader}
-        COMMENT "Stringify shader shaders-eacp.dir/${_name}.c")
-
-    list(APPEND _qeacp_shader_c_sources ${_out})
-endforeach()
-
-# GL's types and enums, which the renderer's C is written in (qgl.h includes
-# SDL_opengl.h): header-only, from the vendored SDL2 headers. No SDL library
-# is found or linked; only these headers are read.
-set(_qeacp_sdl_include ${SOURCE_DIR}/thirdparty/SDL2-${SDL_VERSION}/include)
-
 set(QEACP_RENDERER_GL2_TARGET ${CLIENT_NAME}-eacp-renderer)
 add_library(${QEACP_RENDERER_GL2_TARGET} OBJECT
     ${QEACP_RENDERER_GL2_C_SOURCES}
     ${RENDERER_COMMON_SOURCES}
-    ${_qeacp_shader_c_sources}
     ${RENDERER_LIBRARY_SOURCES})
 
 set(_qeacp_renderer_definitions ${RENDERER_DEFINITIONS})
-list(APPEND _qeacp_renderer_definitions USE_INTERNAL_SDL_HEADERS RHI_NO_DEBUG_DRAW)
 list(REMOVE_DUPLICATES _qeacp_renderer_definitions)
 
 target_include_directories(${QEACP_RENDERER_GL2_TARGET} PRIVATE
     ${RENDERER_INCLUDE_DIRS}
-    ${_qeacp_sdl_include}
     ${SOURCE_DIR}/eacp
     ${SOURCE_DIR}/renderergl2)
 target_compile_definitions(${QEACP_RENDERER_GL2_TARGET} PRIVATE ${_qeacp_renderer_definitions})

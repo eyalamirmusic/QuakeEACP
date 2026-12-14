@@ -133,103 +133,6 @@ static void DrawTris (shaderCommands_t *input) {
 }
 
 
-/*
-================
-DrawNormals
-
-Draws vertex normals for debugging
-================
-*/
-static void DrawNormals (shaderCommands_t *input) {
-	if (!input) return;
-
-	const int vertexCount = input->numVertexes;
-	if (vertexCount <= 0) return;
-	if (!input->shader || input->shader->isSky) return;   // do not draw over sky/clouds
-	if (input->shader->numDeforms > 0) return;  // skip vertex-deformed surfaces
-
-	// Skip animated entities that are interpolating; otherwise normals will appear to "swim".
-	if (backEnd.currentEntity != &tr.worldEntity) {
-		const trRefEntity_t* refEnt = backEnd.currentEntity;
-		if (refEnt && refEnt->e.backlerp > 0) return;
-	}
-
-	const float       lineLength = 6.0f;
-
-	// xyz is vec4_t (x,y,z,1)
-	const float*      positionsXYZW   = (const float*)input->xyz;
-	const int16_t*    packedNormals   = (const int16_t*)input->normal;
-	const float*      floatNormals    = (const float*)input->normal;
-
-	const vao_t*      boundVao        = glState.currentVao;
-	qboolean          usePacked       = qfalse;
-
-	if (boundVao) {
-		const vaoAttrib_t* a = &boundVao->attribs[ATTR_INDEX_NORMAL];
-		usePacked = (a->type == GL_SHORT && a->normalized);
-	}
-	else {
-		const float sx = packedNormals[0] * (1.0f / 32767.0f);
-		const float sy = packedNormals[1] * (1.0f / 32767.0f);
-		const float sz = packedNormals[2] * (1.0f / 32767.0f);
-
-		const float lp = sx * sx + sy * sy + sz * sz;
-		const float lf = floatNormals[0] * floatNormals[0]
-			+ floatNormals[1] * floatNormals[1]
-			+ floatNormals[2] * floatNormals[2];
-
-		usePacked = fabsf(lp - 1.0f) <= fabsf(lf - 1.0f);
-	}
-
-	const GLsizeiptr floatsPerVertex = 6;
-	const GLsizeiptr maxFloatCount = floatsPerVertex * (GLsizeiptr)vertexCount;
-	const GLsizeiptr maxByteCount = (GLsizeiptr)sizeof(float) * maxFloatCount;
-
-	float* lineVertices = (float*)ri.Hunk_AllocateTempMemory((int)maxByteCount);
-	float* writePtr = lineVertices;
-
-	// Build the line list
-	for (int i = 0; i < vertexCount; ++i, positionsXYZW += 4) {
-		vec3_t n;
-
-		if (usePacked) {
-			R_VaoUnpackNormal(n, (int16_t*)packedNormals);
-			packedNormals += 4;
-		}
-		else {
-			n[0] = floatNormals[0];
-			n[1] = floatNormals[1];
-			n[2] = floatNormals[2];
-			floatNormals += 4;
-		}
-
-		// endpoints in object/world space
-		const float startX = positionsXYZW[0];
-		const float startY = positionsXYZW[1];
-		const float startZ = positionsXYZW[2];
-
-		const float endX = startX + n[0] * lineLength;
-		const float endY = startY + n[1] * lineLength;
-		const float endZ = startZ + n[2] * lineLength;
-
-
-		// emit line
-		*writePtr++ = startX; *writePtr++ = startY; *writePtr++ = startZ;
-		*writePtr++ = endX;   *writePtr++ = endY;   *writePtr++ = endZ;
-	}
-
-	const GLsizei numVerts = (GLsizei)((writePtr - lineVertices) / 3);
-	if (numVerts == 0) {
-		ri.Hunk_FreeTempMemory(lineVertices);
-		return;
-	}
-
-#ifdef RHI_DEBUG_DRAW
-	RHI_DebugDrawLines(lineVertices, numVerts);
-#endif
-
-	ri.Hunk_FreeTempMemory(lineVertices);
-}
 
 /*
 ==============
@@ -1793,9 +1696,7 @@ void RB_EndSurface( void ) {
 	if ( r_showtris->integer ) {
 		DrawTris (input);
 	}
-	if ( r_shownormals->integer ) {
-		DrawNormals (input);
-	}
+	// r_shownormals: GL's debug lines, which the eacp RHI has no draw for
 	// clear shader so we can tell we don't have any unclosed surfaces
 	tess.numIndexes = 0;
 	tess.numVertexes = 0;

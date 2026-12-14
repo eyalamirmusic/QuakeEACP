@@ -169,7 +169,6 @@ void		RHI_SetTextureFilter( GLuint texture, GLenum target, int minFilter, int ma
 void		RHI_SetTextureWrap( GLuint texture, GLenum target, int wrapMode );		// s and t
 void		RHI_SetTextureWrapR( GLuint texture, GLenum target, int wrapMode );		// r (cube maps)
 void		RHI_SetTextureAnisotropy( GLuint texture, GLenum target, int anisotropy );
-void		RHI_SetTextureDepthLuminance( GLuint texture, GLenum target );	// pre-GL3 depth sampling fix
 void		RHI_SetTextureCompare( GLuint texture, GLenum target );		// shadow sampler, LEQUAL
 
 // bind a texture to a TB_* slot; returns 1 if the binding changed
@@ -225,7 +224,7 @@ PROGRAMS AND UNIFORMS (tr_glsl_gl.c)
 
 // compile and link program from vertex/fragment source (fpCode may be
 // NULL); program->name must be set. Returns 0 on failure.
-int			RHI_CreateProgram( shaderProgram_t *program, int attribs, const char *vpCode, const char *fpCode );
+int			RHI_CreateProgram( shaderProgram_t *program, int attribs );
 void		RHI_DeleteProgram( shaderProgram_t *program );
 int			RHI_GetUniformLocation( shaderProgram_t *program, const char *name );
 void		RHI_ShowProgramUniforms( shaderProgram_t *program );
@@ -297,27 +296,5 @@ GLuint		RHI_GetQueryResult( GLuint query );
 // A backend that answers with occlusion queries does it here and returns
 // qtrue; qfalse means the caller reads the depth back itself (GL).
 qboolean	RHI_TestDepths( int count, const int *xy, const float *depths, qboolean *visible );
-
-/*
-====================================================================
-
-DEBUG DRAWING
-
-GL-only helpers for debug visualisation. A backend without them leaves
-RHI_DEBUG_DRAW undefined and the callers compile them out: the build of
-such a backend defines RHI_NO_DEBUG_DRAW (the eacp one does).
-
-====================================================================
-*/
-
-#ifndef RHI_NO_DEBUG_DRAW
-#define RHI_DEBUG_DRAW
-#endif
-
-#ifdef RHI_DEBUG_DRAW
-// r_showNormals: draw numVerts/2 lines from a temporary buffer, preserving
-// the current program, vao, array buffer and depth mask
-void		RHI_DebugDrawLines( const float *lineVertices, int numVerts );
-#endif
 
 #endif // TR_RHI_H

@@ -2,7 +2,7 @@
 ===========================================================================
 tr_eacp_bridge.h - the door between renderergl2's eacp backend halves.
 
-The renderer is C, and its headers (tr_local.h, q_shared.h, qgl.h) are never
+The renderer is C, and its headers (tr_local.h, q_shared.h, tr_gltypes.h) are never
 included into C++: they have no __cplusplus guards and their macros collide
 with eacp's. So the eacp backend is two halves with this plain-C interface
 between them, the same rule code/eacp/eacp_bridge.h applies to the engine:

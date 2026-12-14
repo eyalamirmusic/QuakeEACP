@@ -36,12 +36,6 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "eacp_bridge.h"
 #include "tr_eacp_bridge.h"
 
-// qgl.h's version globals, which sdl_glimp.c defines for GL. They describe
-// the shading model the renderer may assume (QGL_VERSION_ATLEAST): a desktop
-// GL 4.5 equivalent, not a context.
-int qglMajorVersion = 4, qglMinorVersion = 5;
-int qglesMajorVersion = 0, qglesMinorVersion = 0;
-
 void GLimp_Init( qboolean fixedFunction )
 {
 	void *window = QEACP_Host_Window();

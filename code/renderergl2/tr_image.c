@@ -2321,11 +2321,6 @@ image_t *R_CreateImage2( const char *name, byte *pic, int width, int height, GLe
 		case GL_DEPTH_COMPONENT16_ARB:
 		case GL_DEPTH_COMPONENT24_ARB:
 		case GL_DEPTH_COMPONENT32_ARB:
-			// Fix for sampling depth buffer on old nVidia cards.
-			// from http://www.idevgames.com/forums/thread-4141-post-34844.html#pid34844
-			if ( !QGL_VERSION_ATLEAST( 3, 0 ) ) {
-				RHI_SetTextureDepthLuminance(image->texnum, textureTarget);
-			}
 			RHI_SetTextureFilter(image->texnum, textureTarget, GL_NEAREST, GL_NEAREST);
 			break;
 		default:
