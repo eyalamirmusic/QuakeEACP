@@ -146,6 +146,14 @@ struct Backend
     std::unordered_map<std::uint64_t, std::unique_ptr<Texture>> mipScratch;
     std::vector<unsigned int> pendingMips;
 
+    // the flares' visibility on the GPU (QEacpR_TestFlaresOnGpu): a state
+    // drawn from the other each test, the current one what flares read
+    std::unique_ptr<Texture> flareState[2];
+    int flareCurrent = 0;
+    std::unique_ptr<FlareTestProgram> flareTestProgram;
+    std::optional<ShaderLibrary> flareTestLibrary;
+    std::unique_ptr<RenderPipeline> flareTestPipeline;
+
     // by programKey: program, variant bits, sampling
     std::unordered_map<std::uint32_t, ProgramVariant> programs;
     std::unordered_map<std::uint64_t, std::unique_ptr<RenderPipeline>> pipelines;
@@ -311,6 +319,9 @@ ProgramVariant& variantFor(int program, int variantBits, int samplingBits)
         {
             case QEACP_PROGRAM_GENERIC:
                 variant.program = std::make_unique<GenericProgram>(bits, sampling);
+                break;
+            case QEACP_PROGRAM_FLARE:
+                variant.program = std::make_unique<FlareProgram>(sampling);
                 break;
             case QEACP_PROGRAM_LIGHTALL:
                 variant.program = std::make_unique<LightAllProgram>(bits, sampling);
@@ -2209,6 +2220,25 @@ extern "C" void QEacpR_Draw(const qeacpDraw_t* draw)
             break;
         }
 
+        case QEACP_PROGRAM_FLARE:
+        {
+            if (!backend.flareState[backend.flareCurrent])
+                return;
+
+            auto& program = static_cast<FlareProgram&>(*variant.program);
+
+            program.modelViewProjection = asFloat4x4(draw->mvp);
+            program.baseColor = asFloat4(draw->baseColor);
+            program.vertColor = asFloat4(draw->vertColor);
+            program.texMatrix01 = asFloat4x4(&draw->texMatrix[0][0]);
+            program.texMatrix23 = asFloat4x4(&draw->texMatrix[4][0]);
+            program.alphaTest = asFloat4(draw->alphaTest);
+            program.flare = asFloat4(draw->flare);
+            program.image = diffuse;
+            program.state = *backend.flareState[backend.flareCurrent];
+            break;
+        }
+
         case QEACP_PROGRAM_LIGHTALL:
         {
             auto& program = static_cast<LightAllProgram&>(*variant.program);
@@ -2725,6 +2755,136 @@ extern "C" int QEacpR_TestDepths(int count, const int* xy, const float* depths, 
         visible[i] = inside && backend.queryResults[(std::size_t) i] != 0;
     }
 
+    return 1;
+}
+
+extern "C" int QEacpR_TestFlaresOnGpu(int count,
+                                      const int* slots,
+                                      const int* xy,
+                                      const float* depths,
+                                      const float* steps,
+                                      const int* resets,
+                                      float startStep)
+{
+    constexpr int stateWidth = 256;
+    BoundTarget target;
+
+    // as QEacpR_TestDepths: not into a cube face; and the plane is sampled,
+    // so it is one sampleable, single-sampled plane
+    if (count <= 0 || count > stateWidth || !backend.frame || !boundTarget(target)
+        || !*target.depthValid || target.slice >= 0 || target.samples > 1)
+        return 0;
+
+    const auto* plane = target.depthTexture ? target.depthTexture : target.texture;
+
+    if (!plane || !plane->hasSampleableDepth())
+        return 0;
+
+    for (auto& state : backend.flareState)
+    {
+        if (state)
+            continue;
+
+        auto descriptor = TextureDescriptor {};
+        descriptor.width = stateWidth;
+        descriptor.height = 1;
+        descriptor.format = TextureFormat::RGBA16Float;
+        descriptor.renderTarget = true;
+
+        state = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
+
+        if (!state->isValid())
+        {
+            state.reset();
+            return 0;
+        }
+    }
+
+    if (!backend.flareTestProgram)
+        backend.flareTestProgram = std::make_unique<FlareTestProgram>();
+
+    if (!backend.flareTestLibrary)
+        backend.flareTestLibrary.emplace(Device::shared(), backend.flareTestProgram->source());
+
+    if (!backend.flareTestPipeline)
+    {
+        auto descriptor = RenderPipelineDescriptor {};
+        descriptor.library = &*backend.flareTestLibrary;
+        descriptor.vertexLayout = backend.flareTestProgram->vertexLayout();
+        descriptor.colorFormat = pixelFormatFor(TextureFormat::RGBA16Float);
+        descriptor.sampleCount = 1;
+
+        backend.flareTestPipeline = std::make_unique<RenderPipeline>(Device::shared(), descriptor);
+
+        if (!backend.flareTestPipeline->isValid())
+        {
+            backend.flareTestPipeline.reset();
+            return 0;
+        }
+    }
+
+    // one quad over each tested slot's texel
+    std::vector<FlareTestVertex> vertices;
+    vertices.reserve((std::size_t) count * 6);
+
+    for (int i = 0; i < count; i++)
+    {
+        const int slot = slots[i];
+        const int x = xy[i * 2 + 0];
+        const int y = xy[i * 2 + 1];
+
+        if (slot < 0 || slot >= stateWidth)
+            continue;
+
+        // off the target there is no depth to test: hidden, as there
+        const bool inside = x >= 0 && y >= 0 && x < target.width && y < target.height;
+        const float left = (float) slot / stateWidth * 2.f - 1.f;
+        const float right = (float) (slot + 1) / stateWidth * 2.f - 1.f;
+        const float probe[4] = {inside ? (float) x : 0.f,
+                                inside ? (float) (target.height - 1 - y) : 0.f,
+                                depths[i],
+                                inside ? 1.f : 0.f};
+        const float fade[4] = {steps[i], resets[i] ? 1.f : 0.f, (float) slot, startStep};
+        const float corners[6][2] = {
+            {left, 1.f}, {left, -1.f}, {right, -1.f}, {left, 1.f}, {right, -1.f}, {right, 1.f}};
+
+        for (const auto& corner : corners)
+        {
+            auto vertex = FlareTestVertex {};
+            std::memcpy(vertex.xy, corner, sizeof(vertex.xy));
+            std::memcpy(vertex.probe, probe, sizeof(probe));
+            std::memcpy(vertex.fade, fade, sizeof(fade));
+            vertices.push_back(vertex);
+        }
+    }
+
+    if (vertices.empty())
+        return 1;
+
+    endPass();
+
+    // the slots not tested keep their intensity
+    const auto& from = *backend.flareState[backend.flareCurrent];
+    const auto& into = *backend.flareState[1 - backend.flareCurrent];
+    backend.frame->copy(from, into);
+
+    auto descriptor = RenderPassDescriptor {};
+    descriptor.clear = false;
+    descriptor.label = "renderergl2 flare visibility";
+
+    auto pass = backend.frame->beginPass(into, descriptor);
+    auto& program = *backend.flareTestProgram;
+    program.depthPlane = *plane;
+    program.state = from;
+
+    pass.setPipeline(*backend.flareTestPipeline);
+    pass.setVertexBuffer(backend.vertexStream->write(
+        vertices.data(), (std::int64_t) (vertices.size() * sizeof(FlareTestVertex))));
+    program.bindTextures(pass);
+    pass.draw((int) vertices.size());
+    pass.end();
+
+    backend.flareCurrent = 1 - backend.flareCurrent;
     return 1;
 }
 

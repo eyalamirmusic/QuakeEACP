@@ -265,4 +265,17 @@ GLuint		RHI_GetQueryResult( GLuint query );
 // qtrue; qfalse means the caller reads the depth back itself (GL).
 qboolean	RHI_TestDepths( int count, const int *xy, const float *depths, qboolean *visible );
 
+// The same test kept on the GPU, for a backend that can neither read depth
+// back nor count samples (WebGPU), or when r_flareGpuTest asks, with
+// RB_TestFlare's fade: each flare slot (0 .. MAX_FLARES - 1) keeps its last
+// answer and the fade's progress since that answer changed, advanced by
+// steps[i] (r_flareFade times the seconds since the slot's last test) and
+// started at startStep by a change; resets[i] starts a slot as a finished
+// fade out. Flares drawn between RHI_SetFlareSlot(slot) and
+// RHI_SetFlareSlot(-1) are scaled by their slot's intensity. qfalse when the
+// backend cannot (tr_flares.c then uses RHI_TestDepths or the readback).
+qboolean	RHI_TestFlaresOnGpu( int count, const int *slots, const int *xy, const float *depths,
+				const float *steps, const qboolean *resets, float startStep );
+void		RHI_SetFlareSlot( int slot );
+
 #endif // TR_RHI_H

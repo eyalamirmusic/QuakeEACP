@@ -39,6 +39,7 @@ static void GfxMemInfo_f( void );
 
 cvar_t	*r_flareSize;
 cvar_t	*r_flareFade;
+cvar_t	*r_flareGpuTest;
 cvar_t	*r_flareCoeff;
 
 cvar_t	*r_railWidth;
@@ -1165,6 +1166,8 @@ void R_Register( void )
 	r_flareSize = ri.Cvar_Get ("r_flareSize", "40", CVAR_CHEAT);
 	r_flareFade = ri.Cvar_Get ("r_flareFade", "7", CVAR_CHEAT);
 	r_flareCoeff = ri.Cvar_Get ("r_flareCoeff", FLARE_STDCOEFF, CVAR_CHEAT);
+	r_flareGpuTest = ri.Cvar_Get ("r_flareGpuTest", "0", CVAR_CHEAT);
+	ri.Cvar_SetDescription( r_flareGpuTest, "Test the flares' visibility on the GPU (a depth test in a shader), and draw the sun rays without their occlusion query, even where occlusion queries could serve. Without them (WebGPU) it is always done so." );
 
 	r_skipBackEnd = ri.Cvar_Get ("r_skipBackEnd", "0", CVAR_CHEAT);
 

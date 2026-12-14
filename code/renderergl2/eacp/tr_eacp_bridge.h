@@ -70,6 +70,10 @@ enum {
 	QEACP_PROGRAM_BOKEH = 11,		/* tr.bokehShader */
 	QEACP_PROGRAM_GREYSCALE = 12,	/* tr.greyscaleShader: r_greyscale */
 
+	/* a flare (tr.flareShader's generic stage) scaled by its slot's
+	   intensity in the GPU's visibility state (QEacpR_TestFlaresOnGpu) */
+	QEACP_PROGRAM_FLARE = 13,
+
 	/* what the pipeline key's 7 program bits hold (tr_rhi_eacp.cpp's
 	   pipelineKey): ids are any of 0 .. QEACP_PROGRAM_COUNT - 1 */
 	QEACP_PROGRAM_COUNT = 128
@@ -344,6 +348,10 @@ typedef struct {
 	unsigned int	cubeTexture;		/* TB_CUBEMAP: a cube texture (QEacpR_TextureDefineCube);
 										   lightInfo.z is ROUGHNESS_MIPS (from r_cubemapSize) */
 	float			cubeMapInfo[4];		/* u_CubeMapInfo: (cube origin - view origin, 1) / parallax radius */
+
+	/* QEACP_PROGRAM_FLARE: x the flare's slot in the visibility state
+	   (QEacpR_TestFlaresOnGpu) */
+	float			flare[4];
 } qeacpDraw_t;
 
 /* GLS_* bits, as the C++ half reads stateBits. tr_rhi_eacp.c checks each
@@ -426,6 +434,20 @@ void	QEacpR_GeometryDefineExtra( unsigned int id, const float *data, int numFloa
    depths[i] passes a LEQUAL depth test there. Waits for the GPU. Returns 0
    when it cannot answer (no frame, no target, no queries). */
 int		QEacpR_TestDepths( int count, const int *xy, const float *depths, int *visible );
+
+/* The flares' depth test on the GPU alone, where there are no occlusion
+   queries (WebGPU) or r_flareGpuTest asks for it: nothing is read back. A
+   pass over a 256-texel visibility state, one texel per flare slot
+   (slots[i], 0..255), tests each point as QEacpR_TestDepths does (xy[2i],
+   xy[2i + 1] against depths[i], LEQUAL) and runs RB_TestFlare's fade:
+   the progress since the answer last changed goes on by steps[i], a change
+   starts it at startStep, resets[i] starts the slot as a finished fade out
+   (see FlareTestProgram). The flares are then drawn with
+   QEACP_PROGRAM_FLARE, which scales the colour by their slot's intensity.
+   Returns 0 when it cannot (no frame or target, a target without a
+   single-sampled sampleable depth plane, a cube face). */
+int		QEacpR_TestFlaresOnGpu( int count, const int *slots, const int *xy, const float *depths,
+			const float *steps, const int *resets, float startStep );
 
 /* 5f-A: GL's occlusion queries (glBeginQuery(GL_SAMPLES_PASSED)), which the
    sun rays' visibility test is: the samples the draws between Begin and End

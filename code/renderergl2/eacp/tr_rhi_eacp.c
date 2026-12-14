@@ -247,6 +247,11 @@ static struct {
 	int				boneAnimDraws;
 	int				flareTests;
 
+	// flares tested on the GPU (RHI_TestFlaresOnGpu): the slot the generic
+	// draws now being made are a flare of, plus one (0: none)
+	int				flareSlotPlusOne;
+	int				gpuFlareTests;
+
 	// 5e
 	qboolean		depthClamp;			// RHI_SetDepthClamp: a VPF_DEPTHCLAMP view (the sun's cascades)
 	GLuint			boundColor;			// what QEacpR_BindTarget was last given (0: the frame target),
@@ -2664,6 +2669,14 @@ void RHI_DrawIndexed( int numIndexes, int firstIndex, int indexSize )
 		eacp.depthClampDraws++;
 	}
 
+	// a flare whose visibility the GPU keeps (RHI_TestFlaresOnGpu)
+	if ( eacp.flareSlotPlusOne && draw.program == QEACP_PROGRAM_GENERIC )
+	{
+		draw.program = QEACP_PROGRAM_FLARE;
+		draw.variant = 0;
+		draw.flare[0] = (float)( eacp.flareSlotPlusOne - 1 );
+	}
+
 	if ( draw.program == QEACP_PROGRAM_SHADOWMASK )
 		eacp.shadowMaskDraws++;
 
@@ -3195,4 +3208,28 @@ qboolean RHI_TestDepths( int count, const int *xy, const float *depths, qboolean
 
 	eacp.flareTests += count;
 	return qtrue;
+}
+
+qboolean RHI_TestFlaresOnGpu( int count, const int *slots, const int *xy, const float *depths,
+	const float *steps, const qboolean *resets, float startStep )
+{
+	static int resetAnswers[256];
+	int i;
+
+	if ( count <= 0 || count > (int)ARRAY_LEN( resetAnswers ) )
+		return qfalse;
+
+	for ( i = 0; i < count; i++ )
+		resetAnswers[i] = resets[i] ? 1 : 0;
+
+	if ( !QEacpR_TestFlaresOnGpu( count, slots, xy, depths, steps, resetAnswers, startStep ) )
+		return qfalse;
+
+	eacp.gpuFlareTests += count;
+	return qtrue;
+}
+
+void RHI_SetFlareSlot( int slot )
+{
+	eacp.flareSlotPlusOne = slot >= 0 ? slot + 1 : 0;
 }

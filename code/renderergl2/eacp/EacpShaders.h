@@ -824,6 +824,109 @@ struct BlitProgram final : ShaderProgram
     EACP_SHADER(image, gammaRamp)
 };
 
+// The flares' visibility kept on the GPU (QEacpR_TestFlaresOnGpu): one
+// texel of the 256-wide state per flare slot, drawn as a quad over it.
+// probe: the flare's texel in the depth plane (x, y from the top), the depth
+// it is tested at, and 1 when the texel is on the target (0: hidden).
+// fade: the fade's progress since the last test (r_flareFade times the
+// seconds), 1 to start the slot afresh, the slot, and the progress a fade
+// starts with (RB_TestFlare's fadeTime of now - 1 ms).
+struct FlareTestVertex
+{
+    float xy[2];
+    float probe[4];
+    float fade[4];
+};
+
+// RB_TestFlare on the GPU. The test is RHI_TestDepths' without the
+// occlusion query: the flare passes where its depth is at most the plane's
+// (LEQUAL, as the probe draws). The fade is RB_TestFlare's: a slot keeps
+// the last answer (red) and how far the fade since that answer changed has
+// gone (green, r_flareFade times the seconds, held at 1 once it is done);
+// a change of answer starts it again, and the intensity (blue) is that
+// progress when visible, one less it when not. A slot started afresh is a
+// finished fade out (RB_AddFlare's fadeTime two seconds back).
+struct FlareTestProgram final : ShaderProgram
+{
+    FlareTestProgram() { compile(); }
+
+    void define() override
+    {
+        auto position = vertexInput(&FlareTestVertex::xy);
+        auto probe = vertexInput(&FlareTestVertex::probe);
+        auto fade = vertexInput(&FlareTestVertex::fade);
+
+        setPosition(float4(position, 0.0f, 1.0f));
+
+        auto p = varying(probe);
+        auto f = varying(fade);
+
+        auto stored = load(depthPlane, toInt(p.xy() + 0.5f), 0);
+        auto visible = toFloat(p.z() <= stored) * p.w();
+
+        auto previous = load(state, toInt(float2(f.z() + 0.5f, 0.5f)), 0);
+        auto fresh = f.y();
+        auto wasVisible = previous.x() * (1.0f - fresh);
+        auto progress = previous.y() * (1.0f - fresh) + fresh;
+
+        auto changed = abs(visible - wasVisible);
+        auto next = min(progress + f.x(), 1.0f) * (1.0f - changed) + f.w() * changed;
+        auto intensity = clamp(visible * next + (1.0f - visible) * (1.0f - next), 0.0f, 1.0f);
+
+        setFragment(float4(visible, next, intensity, 1.0f));
+    }
+
+    Uniform<TextureDepth2D> depthPlane;
+    Uniform<Texture2D> state;
+
+    EACP_SHADER(depthPlane, state)
+};
+
+// A flare (tr.flareShader: one generic stage, its texture times the vertex
+// colour, added) scaled by its slot's intensity in the visibility state,
+// read in the vertex stage. tr_flares.c has fogged the colour already.
+struct FlareProgram final : ShaderProgram
+{
+    explicit FlareProgram(int sampling)
+    {
+        image.sampling = samplingFor(sampling);
+        compile();
+    }
+
+    void define() override
+    {
+        auto position = vertexInput(&qeacpVertex_t::xyz);
+        auto st0 = vertexInput(&qeacpVertex_t::st0);
+        auto color = vertexInput(&qeacpVertex_t::color);
+
+        setPosition(modelViewProjection * float4(position, 1.f));
+
+        auto st = modTexCoords(st0, position, texMatrix01, texMatrix23);
+        auto intensity = load(state, toInt(float2(flare.x() + 0.5f, 0.5f)), 0).z();
+        auto vertexColor = vertColor * color + baseColor;
+
+        auto fragmentColor = varying(float4(vertexColor.xyz() * intensity, vertexColor.w()));
+        auto texel = sample(image, varying(st));
+        auto alpha = texel.w() * fragmentColor.w();
+        setDiscardBelow(alpha * alphaTest.x() + alphaTest.y(), 0.0f);
+
+        setFragment(float4(texel.xyz() * fragmentColor.xyz(), alpha));
+    }
+
+    Uniform<Float4x4> modelViewProjection;
+    Uniform<Float4> baseColor;
+    Uniform<Float4> vertColor;
+    Uniform<Float4x4> texMatrix01;
+    Uniform<Float4x4> texMatrix23;
+    Uniform<Float4> alphaTest;
+    Uniform<Float4> flare;
+    Uniform<Texture2D> image;
+    Uniform<Texture2D> state;
+
+    EACP_SHADER(modelViewProjection, baseColor, vertColor, texMatrix01, texMatrix23, alphaTest, flare,
+                image, state)
+};
+
 // One mip level from the level above it, where the device has no mip
 // generation of its own (WebGPU; tr_rhi_eacp.cpp's generateMipsByPasses):
 // `image` is a copy of level N - 1, drawn over the whole of level N. A

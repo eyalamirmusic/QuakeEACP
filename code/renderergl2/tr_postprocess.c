@@ -268,7 +268,13 @@ static void RB_RadialBlur(FBO_t *srcFbo, FBO_t *dstFbo, int passes, float stretc
 static qboolean RB_UpdateSunFlareVis(void)
 {
 	GLuint sampleCount = 0;
-	if (!glRefConfig.occlusionQuery)
+
+	// Without the query (WebGPU, or r_flareGpuTest asking for the GPU's own
+	// test) the rays are always drawn: the sun's quad in tr.sunRaysFbo is
+	// depth-tested against the view (RB_DrawSun), so where the sun is hidden
+	// that image is black and the rays it spreads add nothing. The query
+	// only saves the passes.
+	if (!glRefConfig.occlusionQuery || r_flareGpuTest->integer)
 		return qtrue;
 
 	tr.sunFlareQueryIndex ^= 1;

@@ -79,6 +79,11 @@ typedef struct flare_s {
 	vec3_t		color;
 
 	int			depthTest;			// RHI_TestDepths' answer for this view, -1 when there is none
+
+	// the GPU's own test (RB_TestFlaresOnGpu): the fade starts again from
+	// nothing (as fadeTime's reset in RB_AddFlare does), and when it last ran
+	qboolean	gpuReset;
+	int			gpuTime;
 } flare_t;
 
 #define		MAX_FLARES		256
@@ -196,6 +201,7 @@ void RB_AddFlare( void *surface, int fogNum, vec3_t point, vec3_t color, vec3_t 
 	if ( f->addedFrame != backEnd.viewParms.frameCount - 1 ) {
 		f->visible = qfalse;
 		f->fadeTime = backEnd.refdef.time - 2000;
+		f->gpuReset = qtrue;
 	}
 
 	f->addedFrame = backEnd.viewParms.frameCount;
@@ -537,6 +543,79 @@ static void RB_TestFlareDepths( void ) {
 
 /*
 ==================
+RB_TestFlaresOnGpu
+
+Where the backend can neither read depth back nor count samples (WebGPU), or
+r_flareGpuTest asks for it: the depth test and the fade both stay on the GPU
+(RHI_TestFlaresOnGpu), and each flare is drawn scaled by its slot's
+intensity there, so RB_TestFlare is not asked. The test is RHI_TestDepths'
+(the flare's pixel against its depth, LEQUAL) and the fade RB_TestFlare's
+(restarted by each change of answer, at r_flareFade per second), kept per
+slot on the GPU. A flare is never dropped for having faded out, since the
+CPU does not know it has: it is drawn at the GPU's intensity, none
+included, for as long as it is added. qfalse leaves the flares to
+RB_TestFlareDepths and RB_TestFlare.
+==================
+*/
+static qboolean RB_TestFlaresOnGpu( void ) {
+	static int		slots[MAX_FLARES];
+	static int		xy[MAX_FLARES * 2];
+	static float	depths[MAX_FLARES];
+	static float	steps[MAX_FLARES];
+	static qboolean	resets[MAX_FLARES];
+	flare_t			*f;
+	int				count = 0;
+
+	if ( glRefConfig.occlusionQuery && !r_flareGpuTest->integer ) {
+		return qfalse;
+	}
+
+	for ( f = r_activeFlares ; f ; f = f->next ) {
+		float elapsed;
+
+		if ( f->addedFrame < backEnd.viewParms.frameCount - 1
+			|| f->frameSceneNum != backEnd.viewParms.frameSceneNum
+			|| f->inPortal != backEnd.viewParms.isPortal ) {
+			continue;
+		}
+
+		// behind the eye: a depth no pixel holds
+		if ( !RB_FlareDepth( f, &depths[count] ) ) {
+			depths[count] = 2.0f;
+		}
+
+		elapsed = f->gpuReset ? 0.0f : ( backEnd.refdef.time - f->gpuTime ) / 1000.0f;
+
+		slots[count] = f - r_flareStructs;
+		xy[count * 2 + 0] = f->windowX;
+		xy[count * 2 + 1] = f->windowY;
+		steps[count] = Com_Clamp( 0.0f, 1.0f, elapsed * r_flareFade->value );
+		resets[count] = f->gpuReset;
+		count++;
+	}
+
+	// a fade that starts now has gone RB_TestFlare's one millisecond
+	if ( count && !RHI_TestFlaresOnGpu( count, slots, xy, depths, steps, resets,
+			0.001f * r_flareFade->value ) ) {
+		return qfalse;
+	}
+
+	for ( f = r_activeFlares ; f ; f = f->next ) {
+		if ( f->addedFrame < backEnd.viewParms.frameCount - 1
+			|| f->frameSceneNum != backEnd.viewParms.frameSceneNum
+			|| f->inPortal != backEnd.viewParms.isPortal ) {
+			continue;
+		}
+
+		f->gpuReset = qfalse;
+		f->gpuTime = backEnd.refdef.time;
+	}
+
+	return qtrue;
+}
+
+/*
+==================
 RB_RenderFlares
 
 Because flares are simulating an occular effect, they should be drawn after
@@ -554,7 +633,7 @@ extend past the portal edge will be overwritten.
 void RB_RenderFlares (void) {
 	flare_t		*f;
 	flare_t		**prev;
-	qboolean	draw;
+	qboolean	draw, gpuTest;
 	mat4_t    oldmodelview, oldprojection, matrix;
 
 	if ( !r_flares->integer ) {
@@ -576,7 +655,11 @@ void RB_RenderFlares (void) {
 
 //	RB_AddDlightFlares();
 
-	RB_TestFlareDepths();
+	gpuTest = RB_TestFlaresOnGpu();
+
+	if ( !gpuTest ) {
+		RB_TestFlareDepths();
+	}
 
 	// perform z buffer readback on each flare in this view
 	draw = qfalse;
@@ -592,7 +675,13 @@ void RB_RenderFlares (void) {
 
 		// don't draw any here that aren't from this scene / portal
 		f->drawIntensity = 0;
-		if ( f->frameSceneNum == backEnd.viewParms.frameSceneNum
+		if ( gpuTest && f->frameSceneNum == backEnd.viewParms.frameSceneNum
+			&& f->inPortal == backEnd.viewParms.isPortal ) {
+			// drawn whatever the test said: the GPU scales it by its slot's
+			// intensity, which may be none
+			f->drawIntensity = 1.0f;
+			draw = qtrue;
+		} else if ( f->frameSceneNum == backEnd.viewParms.frameSceneNum
 			&& f->inPortal == backEnd.viewParms.isPortal ) {
 			RB_TestFlare( f );
 			if ( f->drawIntensity ) {
@@ -626,7 +715,15 @@ void RB_RenderFlares (void) {
 		if ( f->frameSceneNum == backEnd.viewParms.frameSceneNum
 			&& f->inPortal == backEnd.viewParms.isPortal
 			&& f->drawIntensity ) {
+			if ( gpuTest ) {
+				RHI_SetFlareSlot( f - r_flareStructs );
+			}
+
 			RB_RenderFlare( f );
+
+			if ( gpuTest ) {
+				RHI_SetFlareSlot( -1 );
+			}
 		}
 	}
 

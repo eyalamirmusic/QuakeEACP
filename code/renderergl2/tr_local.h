@@ -1677,6 +1677,7 @@ extern glRefConfig_t glRefConfig;
 //
 extern cvar_t	*r_flareSize;
 extern cvar_t	*r_flareFade;
+extern cvar_t	*r_flareGpuTest;	// the flares' visibility kept on the GPU (tr_flares.c)
 // coefficient for the flare intensity falloff function.
 #define FLARE_STDCOEFF "150"
 extern cvar_t	*r_flareCoeff;
