@@ -31,7 +31,10 @@ jobs:
     name: Web build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # The actions' majors run on Node 24 (Node 20 is deprecated on the
+      # runners): checkout v7, setup-emsdk v16, cache v6,
+      # upload-pages-artifact v5 (upload-artifact v7 inside), deploy-pages v5.
+      - uses: actions/checkout@v7
 
       # The host's own compiler builds the QVM tools (q3lcc, q3asm: an
       # ExternalProject outside the Emscripten toolchain, cmake/utils/
@@ -42,13 +45,13 @@ jobs:
       # 7.0.0: the Emscripten the Web build is made and checked with on macOS
       # (Homebrew's emcc 7.0.0)
       - name: Install Emscripten
-        uses: mymindstorm/setup-emsdk@v14
+        uses: mymindstorm/setup-emsdk@v16
         with:
           version: 7.0.0
           actions-cache-folder: emsdk-cache
 
       - name: Cache CPM packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.cpm-cache
           key: cpm-${{ hashFiles('cmake/Eacp.cmake', 'cmake/MakeASound.cmake', 'cmake/CPM.cmake') }}
@@ -62,7 +65,7 @@ jobs:
         run: cmake --build build-web --parallel
 
       - name: Upload the site
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: build-web/site
 
@@ -76,4 +79,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
