@@ -14,7 +14,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace QEACP::Host
 {
@@ -29,6 +32,13 @@ View* hostView = nullptr;
 bool focused = true;
 
 qeacpGamepad_t gamepad {};
+
+// setRendering (Host.h): the window requests made while the view renders,
+// in the order they were made, and the full-screen state the last of them
+// asks for, which is what the engine is told the window is.
+bool rendering = false;
+std::vector<std::function<void(eacp::Graphics::Window&)>> windowRequests;
+std::optional<bool> requestedFullscreen;
 
 int toAxis(float value)
 {
@@ -51,7 +61,67 @@ void detach()
     hostWindow = nullptr;
     hostGameInput = nullptr;
     hostView = nullptr;
+    windowRequests.clear();
+    requestedFullscreen.reset();
 }
+
+void setRendering(bool isRendering)
+{
+    rendering = isRendering;
+}
+
+void applyWindowRequests()
+{
+    auto requests = std::move(windowRequests);
+    windowRequests.clear();
+    requestedFullscreen.reset();
+
+    if (hostWindow == nullptr)
+        return;
+
+    for (auto& request: requests)
+        request(*hostWindow);
+}
+
+namespace
+{
+// Made now, or held until applyWindowRequests when the view is rendering.
+void requestWindow(std::function<void(eacp::Graphics::Window&)> request)
+{
+    if (hostWindow == nullptr)
+        return;
+
+    if (rendering)
+        windowRequests.push_back(std::move(request));
+    else
+        request(*hostWindow);
+}
+
+// The window's full-screen state as the engine asked for it last
+bool isFullScreen()
+{
+    if (requestedFullscreen)
+        return *requestedFullscreen;
+
+    return hostWindow != nullptr && hostWindow->isFullScreen();
+}
+
+void requestFullScreen(bool fullScreen)
+{
+    if (hostWindow == nullptr || isFullScreen() == fullScreen)
+        return;
+
+    if (rendering)
+        requestedFullscreen = fullScreen;
+
+    requestWindow(
+        [fullScreen](eacp::Graphics::Window& window)
+        {
+            if (window.isFullScreen() != fullScreen)
+                window.setFullScreen(fullScreen);
+        });
+}
+} // namespace
 
 eacp::Graphics::Window* window()
 {
@@ -137,7 +207,10 @@ extern "C" void QEACP_Host_GetWindowInfo(qeacpWindowInfo_t* info)
     info->height = static_cast<int>(std::lround(bounds.h * scale));
     info->pixelRatio = scale;
     info->focused = Host::isFocused() ? 1 : 0;
-    info->fullscreen = window->isFullScreen() ? 1 : 0;
+
+    // as asked for, when the request waits for the view's render to end
+    // (Host::setRendering): GLimp_Init sizes only a window that is not
+    info->fullscreen = Host::isFullScreen() ? 1 : 0;
 }
 
 extern "C" void* QEACP_Host_Window(void)
@@ -147,22 +220,21 @@ extern "C" void* QEACP_Host_Window(void)
 
 extern "C" void QEACP_Host_SetFullscreen(int fullscreen)
 {
-    if (auto* window = Host::window())
-        if (window->isFullScreen() != (fullscreen != 0))
-            window->setFullScreen(fullscreen != 0);
+    Host::requestFullScreen(fullscreen != 0);
 }
 
 extern "C" void QEACP_Host_SetWindowSize(int width, int height)
 {
     auto* view = Host::view();
-    auto* window = Host::window();
 
-    if (view == nullptr || window == nullptr || width <= 0 || height <= 0)
+    if (view == nullptr || Host::window() == nullptr || width <= 0 || height <= 0)
         return;
 
     // The engine counts pixels, the window points
     const auto scale = view->backingScale() > 0.f ? view->backingScale() : 1.f;
-    window->setSize({(float) width / scale, (float) height / scale});
+    const auto size = eacp::Graphics::Point {(float) width / scale, (float) height / scale};
+
+    Host::requestWindow([size](eacp::Graphics::Window& window) { window.setSize(size); });
 }
 
 extern "C" void QEACP_Host_SetMouseLocked(int locked)
