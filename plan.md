@@ -33,7 +33,13 @@ eacp change. The SDL build is removed from CMake and CI (`remove-sdl-build`,
 Phase 6): only `ioquake3-eacp`, `ioq3ded` and the game modules are built. The
 Web builds and plays in Chrome on WebGPU (`web-port`, Phase 7's "As built: the
 Web"); CI is one lane, the Web build deployed to GitHub Pages
-(`.github/workflows/pages.yml`).
+(`.github/workflows/pages.yml`). `remove-sdl-build` and `web-port` are merged:
+`main` was fast-forwarded to `web-port` (`fbfaf40f`) and pushed. **Pages is
+live** at https://eyalamirmusic.github.io/QuakeEACP/ (the first run built in
+3m15s and deployed in 9s; Phase 7's "Live site"). Every advanced graphics
+feature was checked on D3D12, Metal and Vulkan (Phase 5's "Graphics feature
+check (December 2026)"), and the code audited against EDSL, eacp and MakeASound
+patterns (Phase 6's "EDSL/eacp/MakeASound audit").
 
 **Remaining work, in order:**
 
@@ -50,22 +56,60 @@ Web"); CI is one lane, the Web build deployed to GitHub Pages
    Web Release on ubuntu-latest (emsdk 7.0.0) and deploys `build-web/site` to
    GitHub Pages. No tests in CI. The desktop CI jobs (`build.yml`, deleted) and
    the gate on Linux under lavapipe are **non-goals for now**; the gate stays a
-   by-hand check on the three boxes. To go live: enable Pages for the repository
-   with source "GitHub Actions", merge to `main`, push.
-3. **The Web** (Phase 7): **done** on `web-port` (Phase 7's "As built: the
-   Web"). Left: Safari 26+ (the page handles its quirks, never run: Safari's remote
-   automation is off on studio, see there), the player's own paks and the
-   Escape/pointer-lock flow by hand (headless Chrome has no pointer lock), the
-   archive.org fetch from the github.io origin once deployed, and the sun rays'
-   small brightness difference against Metal (see there).
+   by-hand check on the three boxes. **Live** since `fbfaf40f`.
+3. **The Web** (Phase 7): **done and live** (Phase 7's "As built: the Web" and
+   "Live site"). Left: Safari 26+ (the page handles its quirks, never run:
+   Safari's remote automation is off on studio, see there), the player's own
+   paks and the Escape/pointer-lock flow by hand (headless Chrome has no pointer
+   lock), and the sun rays' small brightness difference against Metal (worst
+   mean 2.5/255, see there). The archive.org fetch from the github.io origin is
+   verified.
+4. **Graphics fixes** (from the feature check, Phase 5's "Graphics feature check
+   (December 2026)"), in order:
+   1. **D3D12 debug-layer error at startup, intermittent:** `D3D12 ERROR: A
+      single command list cannot write to multiple buffers within a particular
+      swapchain [#904 COMMAND_LIST_MULTIPLE_SWAPCHAIN_BUFFER_REFERENCES]`, 0.5 s
+      after start. With break-on-error it killed the process (0xC000041D) in
+      about 25 of 70 first-pass runs; all passed on retry. Likely the first
+      frames' present path, `QEACP::Renderer::present()`/`endFrame`
+      (`code/renderergl2/eacp/tr_rhi_eacp.cpp:1092-1185`), or eacp's D3D12
+      swapchain handling.
+   2. **DDS cubemaps refused:** "eacp: uploading pixels into a cube map is not
+      supported" (`tr_rhi_eacp.c:1130-1142`); `cubemaps/<map>/NNN.dds` with
+      `r_cubeMapping 1` loses those reflections. Fix cube-face uploads.
+   3. **`exportCubemaps` writes all-zero DDS files** (14 files × 393 KB):
+      `RHI_ReadPixels` (`tr_rhi_eacp.c:3183-3185`) leaves the buffer zeroed when
+      `QEacpR_ReadPixels` fails on a cube face; the caller is
+      `tr_backend.c:1583-1628`. Fix cube-face readback.
+   4. **Parallax mapping does nothing:** `r_parallaxMapping 1/2` with real `_nh`
+      maps is identical to normal mapping on all backends. It was never
+      implemented in the EDSL lightall (`tr_rhi_eacp.c:2399`,
+      `EacpShaders.h:35-37`). Implement both modes.
+   5. **Vulkan validation at map load:** `VUID-vkCmdDraw-None-09600` ×21.
+      RE_EndRegistration calls RB_ShowImages (`tr_init.c:1485`), which samples
+      never-written depth images in UNDEFINED layout. Minor.
+   6. **The Web demo shows "PLEASE ENTER YOUR CD KEY"** as its first menu. The
+      demo normally skips it; it doesn't block `map`.
+   7. **Bump the Pages workflow's actions off Node 20:** checkout, cache,
+      upload-artifact, setup-emsdk and deploy-pages target the deprecated Node
+      20 (warnings on the first run). Small.
+5. **Optional refactors** (from the audit, Phase 6's "EDSL/eacp/MakeASound
+   audit", with size and risk there): the `GLSL_SetUniform*` cache and
+   `EacpResolveProgram`, GL enums as the seam's vocabulary, the 84-byte vertex
+   puller, RGBA8-only textures, per-variant sampling; MakeASound's device choice,
+   resampler and ring fence; gamepad ranges, `stepWithoutFrame`'s dropped draws.
 
 **Cleanup goals (December 2026, the user's list):**
 
 1. Remove unused code for platforms and paths we don't use: 32-bit, SDL,
    OpenAL, GL, PPC/sparc/alpha, the 32-bit QVM JITs, MinGW/BSD/Solaris.
-2. All code on modern EDSL, eacp and MakeASound patterns (audit pending).
-3. Every advanced graphics feature checked on the EDSL backend.
-4. The Web: Emscripten/WebGPU (remaining work step 3, being scoped).
+2. All code on modern EDSL, eacp and MakeASound patterns: **audited**, done
+   (Phase 6's "EDSL/eacp/MakeASound audit"); the larger refactors it found are
+   optional (remaining work step 5).
+3. Every advanced graphics feature checked on the EDSL backend: **done** (Phase
+   5's "Graphics feature check (December 2026)"); every one must also work, and
+   the fixes are open (remaining work step 4).
+4. The Web: Emscripten/WebGPU (remaining work step 3): **done and live**.
 5. Vanilla mode may be given up (already a non-goal, below).
 6. Zero build warnings on every supported target.
 
@@ -80,11 +124,12 @@ Phase 6, "Dead code and warnings".
 - Renaming `ioquake3-eacp` → `ioquake3`. (Deleting the leftover SDL/GL/OpenAL
   sources is back in scope: cleanup goal 1.)
 - Any SDL/GL-client work: there is no SDL client any more.
-- The `showcase` profile as a target, and graphics coverage past what the gate
-  runs: maps with `q3gl2_sun`, `misc_cubemap`/`env.json`, DDS cubemaps,
-  `exportCubemaps`, `r_cubemapSize` other than 128, parallax mapping, mirrors,
-  the combined features with MSAA, `r_hdr 0` or `r_dlightMode 2`, 5f's features
-  with MSAA on Metal/Vulkan, bokeh from a mod's `refdefex_t`.
+- Graphics coverage past what the gate and the feature check run:
+  `r_cubemapSize` other than 128, mirrors, bokeh from a mod's `refdefex_t`.
+  (Parallax mapping, DDS cubemaps and `exportCubemaps` are open work, step 4; the
+  showcase profile, `q3gl2_sun`, `misc_cubemap`/`env.json`, the combined
+  features with MSAA, `r_hdr 0` or `r_dlightMode 2`, and MSAA on Metal/Vulkan
+  are checked: Phase 5's "Graphics feature check (December 2026)".)
 - Parity investigations with no visible breakage: G51, G52, G53, G55, G56, G57,
   G70, and the one unexplained, unreproduced early scene exit.
 - Performance: an uncapped `timedemo` (G16), flare query latency (G32), depth
@@ -1774,6 +1819,45 @@ branches merged into `main` at 22e9b69d, 5f-A first).
   differ by 1-22 levels between cold runs of one exe, at any MSAA capture; the
   gate's hash comparison of MSAA captures needs `--perceptual` (mean 0.000).
 
+**Graphics feature check (December 2026; cleanup goal 3).** At `63e2c3e1`,
+Release: Metal on studio (`MTL_DEBUG_LAYER=1`, a subset with
+`MTL_SHADER_VALIDATION=1`), Vulkan on linux under headless KWin
+(`EACP_VK_VALIDATION=1`, Khronos layers 1.4.350), D3D12 built on win and run on
+win-desktop with the debug layer forced through d3dconfig. Each run is an
+800-frame q3dm7 gate capture; about 70 configurations plus the scenes per
+backend, compared perceptually against the stored Windows GL references and by
+hash against the 5f-int eacp captures. The fixes are remaining work step 4.
+
+- **Passing on all three:**
+  - HDR/LDR, tone map, auto exposure, postProcess off: 0.01-0.15 from GL.
+  - MSAA 4×: D3D12 repeat runs differ in 10-20 frames (G57); Metal and Vulkan
+    repeat exactly.
+  - Sun shadows (forceSun 1/2, shadowBlur, LDR, MSAA), and the map's own
+    `q3gl2_sun`, which matches `r_forceSun 1` on every frame.
+  - `cg_shadows 4` and blob shadows. `cg_shadows 2` (stencil) is n/a: it is
+    stubbed in renderergl2 itself (`tr_shadows.c:158/244`).
+  - SSAO (G55 noise), sun rays (weaker on Metal, G56), bokeh/blur, greyscale.
+  - Cubemaps 1/2 with LDR/PBR/sun/`env.json`/`misc_cubemap`.
+  - `r_dlightMode` 0/1/2. The demo has no dlights, so this is identical to the
+    default.
+  - Normal/specular maps (generated and real `_nh`/`_s`), PBR, flares,
+    lightmap-only, vertex lighting.
+  - The showcase profile, and the combined features with MSAA/LDR/dl2.
+  - Scenes: md3 lerp, portal, IQM with and without MSAA, at 0.004-0.15 from GL.
+  - The captures with stored 5f-int copies match them by hash, except D3D12
+    MSAA (3 frames, G57).
+  - Metal: no API or shader-validation messages.
+- **Failing** (remaining work step 4): the D3D12 #904 startup error, DDS
+  cubemaps, `exportCubemaps`, parallax mapping, Vulkan `VUID-vkCmdDraw-None-09600`
+  at map load.
+- **Not tested:**
+  - Vulkan on Windows: the pinned eacp `43de65c4` has Vulkan only on
+    Linux/Android.
+  - The mac GL references (the MacBook was asleep).
+  - Compressed textures (TC_NONE), `r_showtris` (G2), visible dynamic lights
+    (none in the demo).
+  - The full D3D12 debug message stream: only break-on-error was caught.
+
 ### Phase 6: removal
 
 **SDL build removed (done, branch `remove-sdl-build`).** CMake builds
@@ -1873,7 +1957,37 @@ About 103k lines deleted; the "unreferenced, delete later" list above is gone.
   MacBook, which was asleep). Not built: x86_64 Linux, x86_64/universal macOS,
   CI, Emscripten configure.
 
-### Phase 7: the other platforms and CI
+**EDSL/eacp/MakeASound audit (cleanup goal 2; at `b7ce4609`).**
+
+- Every shader is EDSL, with no hand-written GLSL/HLSL/MSL. Per-draw member set
+  then `pass.draw` is the eacp pattern. The GL dead files, the GL-faking RHI
+  stubs and the GLSL text assembly are removed ("Dead code and warnings" above).
+- **Larger refactors, optional** (remaining work step 5):
+  - (a) Remove the `GLSL_SetUniform*` cache and the `EacpResolveProgram`
+    reverse lookup (`tr_rhi_eacp.c` ~2166-2584; about 200 call sites in
+    `tr_shade.c`, `tr_backend.c` and `tr_sky.c`), and have `tr_shade.c` fill
+    `qeacpDraw_t` directly. L, medium-high risk.
+  - (b) GL enums as the seam's vocabulary: now in `tr_gltypes.h`; eacp-shaped
+    handles would be the next step. L, medium.
+  - (c) The CPU vertex puller converts to an 84-byte float `qeacpVertex_t`;
+    upload packed `srfVert_t` with eacp's packed vertex formats instead. M-L.
+  - (d) Textures widened to RGBA8, compressed textures refused (G23); eacp at
+    the pin has R8/RG8/R16Unorm/BC1-5. M, low.
+  - (e) Sampling baked per program variant, anisotropy a no-op; eacp has
+    `Uniform<SamplerBinding>` and `Device::makeSampler` with anisotropy.
+    Lightall is at 7 of 8 slots (G13). M, medium.
+- **MakeASound** follows its intended pattern. `MAKEASOUND_GIT_TAG` is pinned to
+  `34a0241d` (`cmake/MakeASound.cmake`, since the Web port; it was `develop`).
+  Small items: no `s_masDevice`/`s_masCaptureDevice` device choice; a
+  hand-written linear resampler, with `AudioCallbackInfo::dirty` ignored; the
+  ring is painted without a release fence (a benign race).
+- **Platform:** gamepad values are converted to SDL GameController ranges
+  (`Host.cpp:98`, `in_eacp.c:565-570`); use eacp's -1..1 (S).
+  `stepWithoutFrame` drops draws (`View.cpp:69`); an off-screen `Frame` would
+  fix it (M). `syncModifiers` is still needed until eacp handles flagsChanged
+  (G8).
+- eacp at the pin `43de65c4` is current: upgrading removes no workaround. G1,
+  G11, G12 and G22 (no 2D max texture size query) are still open in eacp.
 
 ### Phase 7: the other platforms and CI
 
@@ -1970,6 +2084,24 @@ About 103k lines deleted; the "unreferenced, delete later" list above is gone.
   on both. Windows: 0 MSVC warnings on `win`, default gate 800/800 identical on
   `win-desktop` (D3D12, vs `p5fi-eacp-def`), flares query against GPU worst max
   difference 1.
+
+**Live site** (https://eyalamirmusic.github.io/QuakeEACP/, from `fbfaf40f`; the
+first Pages run built in 3m15s and deployed in 9s). Smoke test against the live
+URL in headless Chrome on studio (WebGPU on Metal), all passing:
+
+- The files load with correct MIME types; the only 404 is `favicon.ico`.
+- The archive.org demo fetch works from the github.io origin (**verified**): a
+  302 to ia801803, then a 200 of 46,856,806 bytes in 4.2 s, no CORS errors
+  (archive.org echoes the origin back).
+- Menu 58.8 fps; q3dm1 at 60.0 fps (900 frames in 15 s); 0 WebGPU validation
+  errors.
+- A reload reuses IndexedDB: no new download, ready in 1.5 s.
+- Still unverified: Safari 26+ (remote automation is off on studio), pointer
+  lock and Escape by hand, the player's own paks.
+- CI warnings on the first run: the `actions/cache` restore and save failed on a
+  GitHub service error, so emsdk was downloaded fresh; checkout, cache,
+  upload-artifact, setup-emsdk and deploy-pages target the deprecated Node 20
+  (remaining work step 4.7).
 
 **As built: Linux/macOS bring-up (early Phase 7).** The Phase 4
 tree, with the null renderer, built against eacp `146b7640` and MakeASound
