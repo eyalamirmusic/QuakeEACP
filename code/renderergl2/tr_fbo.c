@@ -151,6 +151,11 @@ void FBO_Init(void)
 	if (r_ext_framebuffer_multisample->integer < multisample)
 		multisample = r_ext_framebuffer_multisample->integer;
 
+	// a count the device takes (WebGPU has 4 and no other), and the cvar
+	// below then says which
+	if (multisample >= 2)
+		multisample = RHI_GetSupportedSamples(multisample);
+
 	if (multisample < 2 || !glRefConfig.framebufferBlit)
 		multisample = 0;
 

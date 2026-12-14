@@ -47,6 +47,14 @@
 #include <unordered_map>
 #include <vector>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+// renderercommon/tr_gate.c: this frame is a Web gate frame, shown without the
+// gamma ramp (set by R_GateEndFrame, cleared as it is presented)
+extern "C" int r_gatePresentRaw;
+#endif
+
 namespace
 {
 using namespace eacp;
@@ -124,6 +132,19 @@ struct Backend
     std::vector<TextureSlot> textures;
     std::unique_ptr<Texture> white;
     std::unique_ptr<Texture> gammaRamp;
+#ifdef __EMSCRIPTEN__
+    std::unique_ptr<Texture> identityRamp;
+#endif
+
+    // mips by render passes, where the device has no generateMipmaps
+    // (generateMipsByPasses): the program, a pipeline per format and depth,
+    // a scratch texture per format and size, and the textures asked for
+    // outside a frame, built as the next one begins
+    std::unique_ptr<DownsampleProgram> downsampleProgram;
+    std::optional<ShaderLibrary> downsampleLibrary;
+    std::unordered_map<int, std::unique_ptr<RenderPipeline>> downsamplePipelines;
+    std::unordered_map<std::uint64_t, std::unique_ptr<Texture>> mipScratch;
+    std::vector<unsigned int> pendingMips;
 
     // by programKey: program, variant bits, sampling
     std::unordered_map<std::uint32_t, ProgramVariant> programs;
@@ -213,6 +234,8 @@ struct Backend
 };
 
 Backend backend;
+
+void buildPendingMips();
 
 Array<float, 4> asFloat4(const float v[4])
 {
@@ -1138,6 +1161,16 @@ void present()
             program.image = *backend.target;
             program.gammaRamp = *backend.gammaRamp;
 
+#ifdef __EMSCRIPTEN__
+            // A Web gate frame (tr_gate.c): the page reads it from the canvas,
+            // so it is shown as RB_ReadPixels reads it on the desktops, before
+            // the gamma ramp
+            if (r_gatePresentRaw && backend.identityRamp)
+                program.gammaRamp = *backend.identityRamp;
+
+            r_gatePresentRaw = 0;
+#endif
+
             screen.setPipeline(*backend.blitPipeline);
             screen.setVertexBuffer(backend.vertexStream->write(quad, sizeof(quad)));
             program.bindTextures(screen);
@@ -1164,6 +1197,9 @@ void beginFrame(Frame& frame, int drawableSampleCount)
 
     // what the last frame streamed is not this frame's to reuse
     backend.streamSerial++;
+
+    if (!backend.pendingMips.empty())
+        buildPendingMips();
 }
 
 void endFrame()
@@ -1228,6 +1264,11 @@ extern "C" int QEacpR_Init(void)
     descriptor.width = 256;
     backend.gammaRamp = std::make_unique<Texture>(Device::shared(), descriptor, ramp);
 
+#ifdef __EMSCRIPTEN__
+    // the Web gate's frames are shown through this one (r_gatePresentRaw)
+    backend.identityRamp = std::make_unique<Texture>(Device::shared(), descriptor, ramp);
+#endif
+
     backend.initialised = true;
     return 1;
 }
@@ -1264,10 +1305,26 @@ extern "C" const char* QEacpR_DeviceName(void)
     return name.c_str();
 }
 
+#ifdef __EMSCRIPTEN__
+// The page's WebGPU device's own 2D limit (G22): eacp has no limits query,
+// but its CMake/Web/WebGPU.js leaves the device it asked for (with the
+// adapter's highest limits) on Module.preinitializedWebGPUDevice. 8192, what
+// WebGPU guarantees, when there is none to ask.
+EM_JS(int, qeacp_web_max_texture_size, (void), {
+    const device = Module['preinitializedWebGPUDevice'];
+    const limit = device && device.limits ? device.limits.maxTextureDimension2D : 0;
+    return limit > 0 ? limit : 8192;
+});
+#endif
+
 extern "C" int QEacpR_MaxTextureSize(void)
 {
+#ifdef __EMSCRIPTEN__
+    return std::min(qeacp_web_max_texture_size(), 16384);
+#else
     // D3D12's and Metal's 2D limit on every device eacp runs on
     return 16384;
+#endif
 }
 
 extern "C" void QEacpR_SetTargetSize(int width, int height)
@@ -1297,6 +1354,10 @@ extern "C" void
     descriptor.height = height;
     descriptor.format = textureFormatOf(format);
     descriptor.mipLevels = levels > 1 ? levels : 0;
+
+    // a chain the GPU builds by passes (generateMipsByPasses) is drawn into
+    descriptor.renderTarget =
+        levels > 1 && !Device::shared().supportsMipGeneration(descriptor.format);
 
     auto& slot = backend.textures[id];
     slot = TextureSlot {};
@@ -1760,6 +1821,154 @@ extern "C" void QEacpR_CopyDepth(unsigned int src, unsigned int dstColor, unsign
     rebindTarget(wasColor, wasDepth, wasFace);
 }
 
+namespace
+{
+// A pipeline drawing DownsampleProgram into `format`, with a depth plane
+// attached (a cube made with depth: the pass takes the face's plane at the
+// level it draws) that it neither tests nor writes.
+RenderPipeline* downsamplePipeline(PixelFormat format, bool depth)
+{
+    if (!backend.downsampleProgram)
+        backend.downsampleProgram = std::make_unique<DownsampleProgram>();
+
+    if (!backend.downsampleLibrary)
+        backend.downsampleLibrary.emplace(Device::shared(), backend.downsampleProgram->source());
+
+    const int key = static_cast<int>(format) * 2 + (depth ? 1 : 0);
+    auto& pipeline = backend.downsamplePipelines[key];
+
+    if (!pipeline)
+    {
+        auto descriptor = RenderPipelineDescriptor {};
+        descriptor.library = &*backend.downsampleLibrary;
+        descriptor.vertexLayout = backend.downsampleProgram->vertexLayout();
+        descriptor.colorFormat = format;
+        descriptor.sampleCount = 1;
+        descriptor.depth = depth;
+        descriptor.depthCompare = DepthCompare::Always;
+        descriptor.depthWrite = false;
+
+        pipeline = std::make_unique<RenderPipeline>(Device::shared(), descriptor);
+
+        if (!pipeline->isValid())
+            pipeline.reset();
+    }
+
+    return pipeline.get();
+}
+
+// A single-level texture of `format` and this size, for a copy of one level
+// to be sampled while the next is drawn
+const Texture* mipScratch(TextureFormat format, int width, int height)
+{
+    const auto key = (static_cast<std::uint64_t>(format) << 40)
+                     | (static_cast<std::uint64_t>(width) << 20) | static_cast<std::uint64_t>(height);
+    auto& scratch = backend.mipScratch[key];
+
+    if (!scratch)
+    {
+        auto descriptor = TextureDescriptor {};
+        descriptor.width = width;
+        descriptor.height = height;
+        descriptor.format = format;
+        descriptor.renderTarget = true;
+
+        scratch = std::make_unique<Texture>(Device::shared(), descriptor, nullptr);
+
+        if (!scratch->isValid())
+            scratch.reset();
+    }
+
+    return scratch.get();
+}
+
+/*
+Frame::generateMipmaps where the device has none for the format (WebGPU has
+none at all): each level of each face drawn from the one above it, in order
+with the frame's passes. A pass cannot sample the texture it draws into (a
+level of it included, the sampled view being every level), so level N - 1 is
+first copied into a scratch texture of its size, and DownsampleProgram draws
+that over level N (a ColorTarget at that level and face). The texture is a
+render target for it: QEacpR_TextureDefineFormat makes it one on such a device,
+and a cube always is one. No pass may be open.
+*/
+void generateMipsByPasses(TextureSlot& slot)
+{
+    auto& texture = *slot.texture;
+    const auto format = texture.format();
+    const bool depth = slot.cube && slot.cubeDepth;
+    auto* pipeline = downsamplePipeline(pixelFormatFor(format), depth);
+
+    if (!pipeline || !texture.isRenderTarget())
+        return;
+
+    // the whole of the target: clip y = +1 is the level's row 0, as t = 0 is
+    // the copy's
+    static const BlitVertex quad[6] = {
+        {{-1.f, 1.f}, {0.f, 0.f}},
+        {{-1.f, -1.f}, {0.f, 1.f}},
+        {{1.f, -1.f}, {1.f, 1.f}},
+        {{-1.f, 1.f}, {0.f, 0.f}},
+        {{1.f, -1.f}, {1.f, 1.f}},
+        {{1.f, 1.f}, {1.f, 0.f}},
+    };
+
+    auto& program = *backend.downsampleProgram;
+    auto* frame = backend.frame;
+    const int faces = slot.cube ? 6 : 1;
+    const int levels = std::min(slot.levels, texture.mipLevels());
+
+    for (int face = 0; face < faces; face++)
+    {
+        for (int level = 1; level < levels; level++)
+        {
+            const int width = std::max(texture.width() >> (level - 1), 1);
+            const int height = std::max(texture.height() >> (level - 1), 1);
+            const auto* scratch = mipScratch(format, width, height);
+
+            if (!scratch)
+                return;
+
+            auto region = TextureCopyRegion {};
+            region.sourceLevel = level - 1;
+            region.sourceSlice = face;
+            region.size = TextureExtent {width, height, 1};
+            frame->copy(texture, *scratch, region);
+
+            const ColorTarget target[1] = {{&texture, Graphics::Color::black(), false, level, face, 1}};
+            auto descriptor = RenderPassDescriptor {};
+            descriptor.depthAction = DepthAction::Clear;
+
+            auto pass = frame->beginMultiTargetPass(target, descriptor);
+            program.image = *scratch;
+            pass.setPipeline(*pipeline);
+            pass.setVertexBuffer(backend.vertexStream->write(quad, sizeof(quad)));
+            program.bindTextures(pass);
+            pass.draw(6);
+            pass.end();
+        }
+    }
+}
+
+// whether this texture's chain is generateMipsByPasses's to build
+bool mipsByPasses(const Texture& texture)
+{
+    return !Device::shared().supportsMipGeneration(texture.format());
+}
+
+// what QEacpR_GenerateMipmaps was asked for with no frame open
+void buildPendingMips()
+{
+    auto pending = std::move(backend.pendingMips);
+    backend.pendingMips.clear();
+
+    for (auto id : pending)
+        if (id < backend.textures.size() && backend.textures[id].texture
+            && backend.textures[id].levels > 1)
+            generateMipsByPasses(backend.textures[id]);
+}
+} // namespace
+
 extern "C" void QEacpR_GenerateMipmaps(unsigned int id)
 {
     if (id >= backend.textures.size() || !backend.textures[id].texture
@@ -1767,6 +1976,22 @@ extern "C" void QEacpR_GenerateMipmaps(unsigned int id)
         return;
 
     auto& texture = *backend.textures[id].texture;
+
+    if (mipsByPasses(texture))
+    {
+        if (!backend.frame)
+        {
+            // drawn as the next frame begins, before anything samples it
+            if (std::find(backend.pendingMips.begin(), backend.pendingMips.end(), id)
+                == backend.pendingMips.end())
+                backend.pendingMips.push_back(id);
+            return;
+        }
+
+        endPass();
+        generateMipsByPasses(backend.textures[id]);
+        return;
+    }
 
     if (backend.frame)
     {
@@ -1785,6 +2010,24 @@ extern "C" void QEacpR_GenerateMipmaps(unsigned int id)
 extern "C" int QEacpR_MaxSamples(void)
 {
     for (int samples = 8; samples > 1; samples /= 2)
+        if (Device::shared().supportsSampleCount(samples))
+            return samples;
+
+    return 0;
+}
+
+extern "C" int QEacpR_SupportedSamples(int requested)
+{
+    const int most = QEacpR_MaxSamples();
+
+    if (requested < 2 || most < 2)
+        return 0;
+
+    for (int samples = std::min(requested, most); samples > 1; samples--)
+        if (Device::shared().supportsSampleCount(samples))
+            return samples;
+
+    for (int samples = requested + 1; samples <= most; samples++)
         if (Device::shared().supportsSampleCount(samples))
             return samples;
 

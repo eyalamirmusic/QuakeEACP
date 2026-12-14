@@ -3070,6 +3070,11 @@ int RHI_GetMaxSamples( void )
 	return QEacpR_MaxSamples();
 }
 
+int RHI_GetSupportedSamples( int requested )
+{
+	return QEacpR_SupportedSamples( requested );
+}
+
 /*
 ====================================================================
 

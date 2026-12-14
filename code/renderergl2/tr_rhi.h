@@ -235,6 +235,11 @@ void		RHI_BlitFramebuffer( const FBO_t *src, ivec4_t srcBox, const FBO_t *dst, i
 
 int			RHI_GetMaxSamples( void );
 
+// The sample count a multisampled target asked for `requested` can have: GL
+// takes any count up to RHI_GetMaxSamples, a backend may take fewer (WebGPU:
+// 1 and 4). 0 for none.
+int			RHI_GetSupportedSamples( int requested );
+
 /*
 ====================================================================
 

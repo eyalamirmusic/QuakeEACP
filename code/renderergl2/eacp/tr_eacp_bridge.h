@@ -516,6 +516,11 @@ void	QEacpR_GenerateMipmaps( unsigned int id );
 /* The largest sample count a target can have (GL_MAX_SAMPLES), 0 for none. */
 int		QEacpR_MaxSamples( void );
 
+/* The sample count a target asked for `requested` gets: the largest one the
+   device takes at or below it, else the smallest above it, 0 for none. GL
+   takes any count up to GL_MAX_SAMPLES; WebGPU only 1 and 4. */
+int		QEacpR_SupportedSamples( int requested );
+
 /*
 -----------------------------------------------------------------------------
 Cube targets (5f-B): r_cubeMapping's environment cubes, which views render

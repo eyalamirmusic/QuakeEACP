@@ -823,4 +823,33 @@ struct BlitProgram final : ShaderProgram
 
     EACP_SHADER(image, gammaRamp)
 };
+
+// One mip level from the level above it, where the device has no mip
+// generation of its own (WebGPU; tr_rhi_eacp.cpp's generateMipsByPasses):
+// `image` is a copy of level N - 1, drawn over the whole of level N. A
+// texel's centre in level N is the corner its 2x2 texels in N - 1 share, so
+// the bilinear tap there is their mean: the box filter generateMipmaps
+// builds on the other backends.
+struct DownsampleProgram final : ShaderProgram
+{
+    DownsampleProgram()
+    {
+        image.sampling.filter = TextureFilter::Linear;
+        image.sampling.addressMode = TextureAddressMode::Clamp;
+        compile();
+    }
+
+    void define() override
+    {
+        auto position = vertexInput(&BlitVertex::xy);
+        auto texcoord = vertexInput(&BlitVertex::st);
+
+        setPosition(float4(position, 0.0f, 1.0f));
+        setFragment(sample(image, varying(texcoord)));
+    }
+
+    Uniform<Texture2D> image;
+
+    EACP_SHADER(image)
+};
 } // namespace QEACP::Shaders
