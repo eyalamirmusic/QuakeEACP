@@ -1822,6 +1822,62 @@ nothing else. Deleting the sources and the rename stay non-goals (top).
   `p5fi-mac-eacp-def` and `p5fb-vk-eacp-def`. Emscripten configure stops with
   the error (studio, configure only). CI and CPack not run.
 
+**Dead code and warnings (cleanup goals 1, 5, 6; branch `remove-sdl-build`).**
+About 103k lines deleted; the "unreferenced, delete later" list above is gone.
+
+- Deleted: `code/sdl/`, `code/renderergl1/`, `code/thirdparty/libs/`,
+  `SDL2-2.32.8`, `openal-soft-1.24.3`, `qal.c/h`, `snd_openal.c`,
+  `snd_altivec.c`, `tr_rhi_gl.c`, `tr_rhi_gl_dsa.c/h`, `tr_glsl_gl.c`,
+  `tr_extensions.c`, `tr_subs.c`, `renderercommon/qgl.h`, the 30 `.glsl` files
+  and `stringify_shader.cmake`, `vm_powerpc.c`, `vm_sparc.c`, `vm_armv7l.c`,
+  `vm_none.c`. Also the SDL branches of `sys_main.c`/`sys_loadlib.h`/
+  `sys_local.h` (the `emscripten_set_main_loop` branch stays), `cl_renderer`/
+  `USE_RENDERER_DLOPEN`, `s_useOpenAL`, `com_altivec`.
+- `qgl.h` → `renderercommon/tr_gltypes.h`: the GL scalar typedefs and the 118
+  `GL_*` values renderergl2 still uses as its own enums (Khronos values), no
+  GL or SDL header. No SDL/GL include dir is left in the build.
+- Programs register without text: `GLSL_InitGPUShader(program, name, attribs)`
+  → `RHI_CreateProgram(program, attribs)`; the eacp RHI picks by address as
+  before. The `GLSL_SetUniform*` cache stays; `uniforms[]` (always 0) is gone.
+  Left: the `extradefines` strings in `GLSL_InitGPUShaders`, now only a record of
+  each permutation.
+- RHI calls that only faked GL, removed with their callers' GLES/GL branches:
+  `RHI_GLESMajorVersion`, `GetError`, `CheckErrors` (and `GL_CheckErrors`),
+  `PrintExtensions`, `HasCompiledVertexArrays`, `SetDrawBuffer`,
+  `SetOverdrawStencil` (stencilBits is 0: `r_measureOverdraw` only warns),
+  `SetTextureWrapR/Anisotropy/Compare/DepthLuminance`, `EnableVertexAttrib`,
+  `GetUniformLocation`, `ShowProgramUniforms`, `ProgramUniform*`,
+  `GetPackAlignment` (readback rows are tight: `R_ConvertTextureFormat` and the
+  RGBA→RGB paths go), `QueryResultAvailable`, `RHI_DebugDrawLines`
+  (`r_shownormals` draws nothing). `r_ignoreGLErrors` stays registered, unused.
+- Platforms: `q_platform.h` keeps Win64 (32-bit Windows is an `#error`), macOS,
+  Linux, Emscripten and Q3VM; `id386`/`idppc`/`idppc_altivec`/`idsparc` and their
+  users (x87 asm, PPC asm, MSVC i386 inline asm, the i386 VM call shortcuts),
+  BSD/Solaris/IRIX/kFreeBSD/Hurd and MinGW branches are gone. CMake: any 32-bit
+  target but Emscripten is fatal. `vm_x86.c` keeps its inner `!idx64` branches
+  (never compiled; trimming them touches every JIT opcode for no build change).
+- Warnings fixed in our code: `bytesPerTexel` removed; `-fno-common` for C/ObjC
+  on GCC/Clang (Apple clang's common symbols got ld64's 32K alignment and the
+  `__DATA,__common` warning); `GameData.cpp`'s `environment()` returns
+  `std::optional<std::string>` via `_dupenv_s` on Windows (C4996);
+  `l_memory.c`'s `GetCleared(Hunk)Memory` return NULL before clearing (GCC LTO
+  `-Wstringop-overflow`); lcc's `getopt.c`/`lcc.c` const-correct. Vendored code:
+  `disable_warnings()` already gave `-w` (MSVC: its `/wd` list); on GCC it now
+  also adds `-fno-lto`, as GCC repeats middle-end warnings at LTO link (opus).
+- Verified at `5a6cf520` from scratch (fresh worktree and build dir per box,
+  `cmake -G Ninja -DCMAKE_BUILD_TYPE=Release`, no `CPM_SOURCE_CACHE`): `studio`
+  (Apple clang, arm64), `linux` (gcc 16, aarch64) and `win` (MSVC 14.51) build
+  `ioquake3-eacp`, `ioq3ded` and the game modules with **0 warnings**, nothing
+  about SDL/GL/OpenAL in the configure output; `otool -L`, `ldd` and `dumpbin
+  /dependents` show no SDL, GL or OpenAL. Gate `default` capture: win-desktop
+  (D3D12) 800/800 identical to `p5fi-eacp-def`, linux (Vulkan, headless KWin)
+  800/800 to `p5fb-vk-eacp-def`, studio (Metal) 800/800 to `cleanup-baseline-def`,
+  a fresh capture of `b7ce4609` on studio (`p5fi-mac-eacp-def` lives on the
+  MacBook, which was asleep). Not built: x86_64 Linux, x86_64/universal macOS,
+  CI, Emscripten configure.
+
+### Phase 7: the other platforms and CI
+
 ### Phase 7: the other platforms and CI
 
 - macOS on `macbook` (Metal): **done**, `.app` via eacp's plist helpers instead of
