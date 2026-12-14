@@ -44,17 +44,32 @@ option(USE_INTERNAL_VORBIS "Use internal copy of vorbis" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_OPUS "Use internal copy of opus" ${USE_INTERNAL_LIBS})
 
 if(EMSCRIPTEN)
-    # The SDL web client is gone and the eacp one (eacp's WebGPU host) is not
-    # written yet: plan.md, remaining work step 3.
-    message(FATAL_ERROR "The Web (Emscripten) build is pending: ioquake3-eacp "
-        "on eacp's WebGPU host is a later plan step (plan.md), and the SDL web "
-        "client is no longer built.")
+    # The Web: ioquake3-eacp on eacp's WebGPU host, wasm32, one thread
+    # (cmake/platforms/emscripten.cmake, cmake/eacp_web.cmake, code/eacp/web/).
+    #
+    # Every object in a web link - eacp's, MakeASound's and ioq3's - has to be
+    # compiled with the same exception model, wasm's own, so it is set here,
+    # before any dependency or target exists.
+    add_compile_options(-fwasm-exceptions)
+    add_link_options(-fwasm-exceptions)
+
+    # Nothing here uses C++20 modules, and the scan for them runs without the
+    # include paths Emscripten's ports (--use-port=emdawnwebgpu) add at compile
+    # time, so it fails on eacp's WebGPU headers.
+    set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
+    # The engine's wasm is megabytes: kept beside the .js rather than embedded
+    # in it, so the browser compiles it while it streams (the page is served
+    # over http, never opened from file://).
+    set(EACP_WEB_SINGLE_FILE OFF CACHE BOOL "Embed each web app's wasm in its .js, for file://")
 endif()
 
+# wasm32 is the one 32-bit target: what browsers run (eacp lets it through
+# its own 64-bit check the same way).
 if(CMAKE_SIZEOF_VOID_P EQUAL 4 AND NOT EMSCRIPTEN)
     message(FATAL_ERROR "32-bit targets are not supported: the targets are "
-        "Windows x64, macOS x86_64/arm64, Linux x86_64/aarch64 and, later, "
-        "Emscripten (wasm32).")
+        "Windows x64, macOS x86_64/arm64, Linux x86_64/aarch64 and the Web "
+        "(Emscripten, wasm32).")
 endif()
 
 # Release build by default, set externally if you want something else

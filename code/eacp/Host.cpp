@@ -8,6 +8,10 @@
 
 #include <eacp/Core/App/Clipboard.h>
 
+#ifdef __EMSCRIPTEN__
+#include "Web.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -163,10 +167,24 @@ extern "C" void QEACP_Host_SetWindowSize(int width, int height)
 
 extern "C" void QEACP_Host_SetMouseLocked(int locked)
 {
+#ifdef __EMSCRIPTEN__
+    // The page takes the pointer on the next click when the lock asked for
+    // here is refused for want of a user gesture (Web.h)
+    Web::setPointerWanted(locked != 0);
+#endif
+
     if (auto* window = Host::window())
         if (window->isMouseLocked() != (locked != 0))
             window->setMouseLocked(locked != 0);
 }
+
+#ifndef __EMSCRIPTEN__
+// Only a page's audio keeps playing its last block while the main thread is
+// busy (Web.cpp); a native device's callback runs on a thread of its own.
+extern "C" void QEACP_Host_FadeOutSoundWhileBlocked(void)
+{
+}
+#endif
 
 extern "C" void QEACP_Host_GetGamepad(qeacpGamepad_t* pad)
 {

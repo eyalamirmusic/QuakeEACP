@@ -38,4 +38,20 @@ if(APPLE)
     unset(_qeacp_bundle_vm_dir)
 endif()
 
+if(EMSCRIPTEN)
+    # A page has no directory beside its executable: the QVMs are embedded in
+    # the in-memory file system at /baseq3/vm, the install path's (fs_basepath
+    # is / there), where the game data setup finds them.
+    set(_qeacp_qvm_dir ${CMAKE_BINARY_DIR}/${CMAKE_BUILD_TYPE}/${BASEGAME}/vm)
+
+    target_link_options(${EACP_CLIENT_BINARY} PRIVATE
+        "SHELL:--embed-file \"${_qeacp_qvm_dir}@/${BASEGAME}/vm\"")
+    set_property(TARGET ${EACP_CLIENT_BINARY} APPEND PROPERTY LINK_DEPENDS
+        "${_qeacp_qvm_dir}/${CGAME_MODULE}.qvm"
+        "${_qeacp_qvm_dir}/${GAME_MODULE}.qvm"
+        "${_qeacp_qvm_dir}/${UI_MODULE}.qvm")
+
+    unset(_qeacp_qvm_dir)
+endif()
+
 unset(_qeacp_qvm_targets)

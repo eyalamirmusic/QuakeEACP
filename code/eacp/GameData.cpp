@@ -9,6 +9,10 @@
 #include <eacp/Core/Utils/Sha256.h>
 #include <eacp/Network/HTTP/HttpAsync.h>
 
+#ifdef __EMSCRIPTEN__
+#include "Web.h"
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -62,6 +66,9 @@ struct State
     std::vector<std::string> extraArguments;
     bool ready = false;
     bool demoRequested = false;
+
+    // The Web: why the game data the page chose cannot be used, for the page
+    std::string webError;
 
     fs::path homeData;
     fs::path installPath;
@@ -368,6 +375,12 @@ bool moveInto(const fs::path& from, const fs::path& to)
 
 bool prepare()
 {
+#ifdef __EMSCRIPTEN__
+    // ~/.config and ~/.local/state kept across visits, before anything
+    // reads a home directory (Web.h)
+    Web::prepareStorage();
+#endif
+
     const auto& args = Apps::commandLineArgs();
     state.arguments.assign(args.begin(), args.end());
 
@@ -414,6 +427,37 @@ bool prepare()
     for (auto& root: roots)
         if (!root.empty())
             state.searchRoots.push_back(root);
+
+#ifdef __EMSCRIPTEN__
+    // The page chose before the engine was loaded (code/eacp/web/
+    // GameData.js): the player's own game, which Storage.js put into
+    // Web::fullGameBasePath before main(), or the demo, downloaded into the
+    // home path (kept in the browser's storage) when it is not there yet.
+    if (mode == "full")
+    {
+        if (hasRetailPak(Web::fullGameBasePath))
+        {
+            useBasePath(Web::fullGameBasePath);
+            Web::reportGameData("ready", -1.0, "Starting Quake III Arena", "");
+            return state.ready = true;
+        }
+
+        state.webError = "Your Quake III Arena files did not arrive: there is no "
+                         "baseq3/pak0.pk3 among them.";
+        log(state.webError);
+        return false;
+    }
+
+    if (hasDemoPak())
+    {
+        useDemoMode();
+        Web::reportGameData("ready", -1.0, "Starting the Quake III Arena demo", "");
+        return state.ready = true;
+    }
+
+    state.demoRequested = true;
+    return false;
+#endif
 
     for (auto& root: state.searchRoots)
         if (hasRetailPak(root))
@@ -526,6 +570,15 @@ void Setup::begin(std::function<void()> onReadyToUse)
 
 void Setup::firstStep()
 {
+#ifdef __EMSCRIPTEN__
+    // The page asked before the engine was loaded: no dialog here
+    if (!state.webError.empty())
+    {
+        Web::reportGameData("error", -1.0, "Your game data cannot be used", state.webError);
+        return;
+    }
+#endif
+
     if (state.demoRequested)
         startDownload();
     else
@@ -534,6 +587,10 @@ void Setup::firstStep()
 
 void Setup::showStatus(const std::string& heading, const std::string& detail)
 {
+#ifdef __EMSCRIPTEN__
+    Web::reportGameData("status", -1.0, heading, detail);
+#endif
+
     setupView.heading = heading;
     setupView.detail = detail;
     setupView.progress = -1.f;
@@ -736,6 +793,13 @@ void Setup::showError(const std::string& title, const std::string& message, bool
 {
     log(title + ": " + message);
 
+#ifdef __EMSCRIPTEN__
+    // The page shows it, with its own way back (a reload into its choice)
+    (void) offerRetry;
+    Web::reportGameData("error", -1.0, title, message);
+    return;
+#endif
+
     auto options = Apps::AlertOptions {};
     options.title = title;
     options.message = message;
@@ -803,8 +867,13 @@ void Setup::downloadPak()
     downloadProgress.bytesReceived = 0;
     downloadProgress.totalBytes = -1;
 
-    log(std::string("downloading ") + demoPakUrl);
-    auto request = HTTP::DownloadRequest(demoPakUrl, part.string());
+    // `+set qeacp_demoUrl <url>`: the same pak from elsewhere (a test's local
+    // copy, a mirror); it is held to the same size and SHA-256
+    const auto* urlArgument = commandLineValue("qeacp_demoUrl");
+    const std::string url = urlArgument && !urlArgument->empty() ? *urlArgument : demoPakUrl;
+
+    log("downloading " + url);
+    auto request = HTTP::DownloadRequest(url, part.string());
     request.connectTimeout = Time::MS {30000};
     request.idleTimeout = Time::MS {60000};
     request.resumeDownload = true;
@@ -980,6 +1049,10 @@ void Setup::tick()
                              + std::to_string(percent) + "%)";
     setupView.repaint();
 
+#ifdef __EMSCRIPTEN__
+    Web::reportGameData("progress", fraction, setupView.heading, setupView.progressText);
+#endif
+
     window.setTitle("ioquake3 (eacp) - downloading the demo, " + std::to_string(percent) + "%");
 }
 
@@ -998,6 +1071,10 @@ void Setup::finish()
     stopTicking();
     state.ready = true;
     window.setTitle("ioquake3 (eacp)");
+
+#ifdef __EMSCRIPTEN__
+    Web::reportGameData("ready", -1.0, "Starting Quake III Arena", "");
+#endif
 
     if (onReady)
         onReady();

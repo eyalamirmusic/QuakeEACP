@@ -153,6 +153,11 @@ void QEACP_Host_SetFullscreen( int fullscreen );
 
 /* Lock the pointer to the window and hide it (relative mouse), or release it. */
 void QEACP_Host_SetMouseLocked( int locked );
+/* The engine is about to block the main thread for a while (a level load, a
+   vid_restart): in a page the audio is faded out until it is free again, as
+   the browser would otherwise loop the last block it was given (code/eacp/
+   Web.cpp). Nothing on the desktops. */
+void QEACP_Host_FadeOutSoundWhileBlocked( void );
 
 /* Fills *pad from the first connected gamepad; connected = 0 if there is none. */
 void QEACP_Host_GetGamepad( qeacpGamepad_t *pad );

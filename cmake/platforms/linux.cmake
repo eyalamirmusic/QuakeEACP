@@ -1,6 +1,6 @@
 # Linux specific settings (x86_64 and aarch64)
 
-if(NOT UNIX OR APPLE)
+if(NOT UNIX OR APPLE OR EMSCRIPTEN)
     return()
 endif()
 

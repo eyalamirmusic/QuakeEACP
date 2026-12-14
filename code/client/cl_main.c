@@ -27,6 +27,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../sys/sys_local.h"
 #include "../sys/sys_loadlib.h"
 
+#ifdef QEACP_HOST
+#include "eacp_bridge.h"
+#endif
+
 #ifdef USE_MUMBLE
 #include "libmumblelink.h"
 #endif
@@ -1930,6 +1934,10 @@ void CL_Vid_Restart_f( void ) {
 
 	if(clc.demorecording)
 		CL_StopRecord_f();
+
+#ifdef QEACP_HOST
+	QEACP_Host_FadeOutSoundWhileBlocked();
+#endif
 
 	// don't let them loop during the restart
 	S_StopAllSounds();

@@ -28,8 +28,16 @@
 // the environment, and whenever the command line sets com_basegame,
 // com_standalone or com_homepath (the regression gate sets com_basegame).
 // `+set qeacp_dataSetup demo` (or QEACP_DATA_SETUP=demo) downloads the demo
-// without asking. Linux has no native alert in eacp: there the dialog is
-// answered "Cancel" at once, so only the explicit demo flag downloads.
+// without asking, from `+set qeacp_demoUrl <url>` when that is given (the
+// same pak, held to the same size and SHA-256). Linux has no native alert in
+// eacp: there the dialog is answered "Cancel" at once, so only the explicit
+// demo flag downloads.
+//
+// The Web asks nothing here: the page (code/eacp/web/) has chosen before the
+// engine is loaded, and passes `+set qeacp_dataSetup demo` (the demo, kept in
+// the browser's storage once downloaded) or `full` (the player's own paks,
+// which code/eacp/web/Storage.js puts in /qeacp/full/baseq3 before main()).
+// What the setup does is reported to the page (Web.h), which draws it.
 
 #include <eacp/Core/Threads/Timer.h>
 #include <eacp/Graphics/Graphics/GraphicsContext.h>

@@ -22,6 +22,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "server.h"
 
+#ifdef QEACP_HOST
+#include "eacp_bridge.h"
+#endif
+
 
 /*
 ===============
@@ -401,6 +405,11 @@ void SV_SpawnServer( char *server, qboolean killBots ) {
 	qboolean	isBot;
 	char		systemInfo[16384];
 	const char	*p;
+
+#ifdef QEACP_HOST
+	// the map, the game module and its bots load in one blocking call
+	QEACP_Host_FadeOutSoundWhileBlocked();
+#endif
 
 	// shut down the existing game if it is running
 	SV_ShutdownGameProgs();

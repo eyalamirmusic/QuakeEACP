@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ioquake3</title>
+<!--
+  ioquake3-eacp in the browser: Quake III Arena (ioquake3) on eacp's WebGPU
+  host. The page (cmake/eacp_web.cmake copies it to <build>/site):
+
+  - checks for WebGPU, then asks what to play before the engine is loaded:
+    id Software's free Q3A demo (the engine downloads it from archive.org on
+    the first visit and keeps it in this browser), or the player's own Quake
+    III Arena files (pak0.pk3 ... pak8.pk3, picked or dropped, kept in this
+    browser too; GameData.js);
+  - shows what the engine's game data setup is doing (code/eacp/GameData.cpp
+    reports through Module.qeacpGameDataStatus; its own 2D view draws nothing
+    in a page);
+  - "Click to play": the user gesture a browser wants before it plays sound
+    (Safari above all) and locks the pointer;
+  - keeps the pointer lock the engine asks for (a lock is granted only in a
+    click), and hands the Escape a browser keeps for itself (it ends the lock)
+    to the game, which opens its menu;
+  - keeps browser shortcuts (Ctrl/Cmd+S, Ctrl+F, Backspace, the F-keys...) away
+    from the page while the game has the keyboard, and in full screen asks for
+    the keyboard lock (Chromium), so Escape and Ctrl+W reach the game too.
+
+  Query parameters: choose=1 shows the choice again; clear=1 deletes every
+  thing this page keeps in the browser; arg=<word> (repeated) adds engine
+  arguments, e.g. ?arg=%2Bset&arg=com_showFPS&arg=1; demoUrl=<url> fetches the
+  demo pak from elsewhere (held to the same size and SHA-256).
+-->
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #000; color: #ddd;
+               font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #canvas { position: fixed; inset: 0; width: 100% !important; height: 100% !important;
+            display: block; outline: none; background: #000; }
+  #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+             background: rgba(0, 0, 0, 0.82); z-index: 2; }
+  #overlay.hidden, .hidden { display: none !important; }
+  #overlay.clickable { cursor: pointer; }
+  .panel { max-width: 620px; padding: 28px 32px; background: #15171a; border: 1px solid #2b2f35;
+           border-radius: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, 0.6); }
+  h1 { margin: 0 0 6px; font-size: 24px; color: #fff; }
+  #detail { color: #aaa; white-space: pre-wrap; }
+  #bar { margin: 16px 0 4px; height: 14px; border-radius: 7px; background: #33373d; overflow: hidden; }
+  #fill { height: 100%; width: 0; background: #c8641e; transition: width 0.15s; }
+  #choose { margin-top: 18px; display: grid; gap: 10px; }
+  button { font: inherit; padding: 10px 16px; border-radius: 6px; border: 1px solid #555;
+           background: #23272d; color: #eee; cursor: pointer; text-align: left; }
+  button:hover { background: #2d323a; }
+  button.primary { background: #c8641e; border-color: #c8641e; color: #fff; }
+  button.primary:hover { background: #d97430; }
+  #drop { border: 2px dashed #555; border-radius: 8px; padding: 14px; text-align: center; color: #aaa; }
+  #drop.over { border-color: #c8641e; color: #fff; }
+  .small { font-size: 13px; color: #999; }
+  a { color: #e8955a; }
+  #play { margin-top: 18px; font-size: 20px; color: #fff; }
+  #toolbar { position: fixed; right: 10px; top: 10px; z-index: 3; display: flex; gap: 8px; }
+  #toolbar button { padding: 4px 10px; font-size: 13px; background: rgba(30, 30, 30, 0.7); }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 4;
+           padding: 10px 16px; border-radius: 6px; background: rgba(140, 40, 20, 0.92); color: #fff;
+           max-width: 80%; }
+  #toast.info { background: rgba(40, 40, 40, 0.92); }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0" aria-label="ioquake3"></canvas>
+
+<div id="toolbar" class="hidden">
+  <button id="fullscreen" title="Full screen">Full screen</button>
+  <button id="switch" title="Play the demo or your own Quake III Arena">Game data</button>
+</div>
+
+<div id="overlay">
+  <div class="panel">
+    <h1 id="message">ioquake3</h1>
+    <div id="detail">Loading...</div>
+    <div id="bar" class="hidden"><div id="fill"></div></div>
+
+    <div id="choose" class="hidden">
+      <button id="playDemo" class="primary">Play the Quake III Arena demo</button>
+      <div class="small" id="demoNote">
+        id Software's free demo (q3dm1, q3dm7, q3dm17 and q3tourney2), 44.7 MB, downloaded from
+        archive.org on your first visit and kept in this browser. It is licensed under id's
+        <a href="https://archive.org/download/Q3A-Demo/Quake%203%20Arena%20Demo.zip/Quake%203%20Arena%20Demo%2FExtras%2FHelp%2FQ3A%20Eula.htm"
+           target="_blank" rel="noopener">demo EULA</a>, for personal, non-commercial use; playing it
+        means you accept it.
+      </div>
+      <button id="playFull" class="hidden">Play your Quake III Arena</button>
+      <div id="drop">
+        <strong>Load full game data</strong><br>
+        Your own Quake III Arena: drop its <code>baseq3</code> folder (or <code>pak0.pk3</code> ...
+        <code>pak8.pk3</code>) here, or
+        <button id="pickFiles">choose the .pk3 files</button>
+        <button id="pickFolder">choose the baseq3 folder</button>
+        <div class="small">They stay in this browser (nothing is uploaded), so the next visit needs no
+          picking.</div>
+      </div>
+      <input id="files" type="file" accept=".pk3" multiple hidden>
+      <input id="folder" type="file" webkitdirectory multiple hidden>
+      <div class="small"><a href="?clear=1" id="clear">Delete everything this page keeps in this
+        browser</a> (the demo, your game files, your settings).</div>
+    </div>
+
+    <div id="play" class="hidden">Click to play</div>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<script src="GameData.js"></script>
+<script>
+(() => {
+    'use strict';
+
+    const $ = id => document.getElementById(id);
+    const canvas = $('canvas');
+    const overlay = $('overlay');
+    const message = $('message');
+    const detail = $('detail');
+    const bar = $('bar');
+    const fill = $('fill');
+    const play = $('play');
+    const toast = $('toast');
+    const data = window.QeacpGameData;
+
+    let stopped = false;
+    let started = false;     // the click to play has happened
+    let engineReady = false; // the engine is past its game data setup
+
+    const show = (text, sub = '', fraction = null) => {
+        overlay.classList.remove('hidden');
+        message.textContent = text;
+        detail.textContent = sub;
+        bar.classList.toggle('hidden', fraction === null || fraction < 0);
+        if (fraction !== null && fraction >= 0)
+            fill.style.width = Math.max(0, Math.min(1, fraction)) * 100 + '%';
+    };
+
+    const stop = (text, sub = '') => {
+        show(text, sub);
+        play.classList.add('hidden');
+        overlay.classList.remove('clickable');
+        stopped = true;
+        if (document.pointerLockElement) document.exitPointerLock();
+    };
+
+    let toastTimer = 0;
+    const flash = (text, ms = 8000, info = false) => {
+        toast.textContent = text;
+        toast.classList.toggle('info', info);
+        toast.classList.remove('hidden');
+        clearTimeout(toastTimer);
+        if (ms > 0) toastTimer = setTimeout(() => toast.classList.add('hidden'), ms);
+    };
+
+    const params = new URLSearchParams(location.search);
+
+    // ---- ?clear=1: everything this page keeps, then a fresh start ----------
+    if (params.has('clear')) {
+        show('Deleting what this page keeps in the browser');
+        data.clearAll().finally(() => {
+            const url = new URL(location.href);
+            url.searchParams.delete('clear');
+            url.searchParams.set('choose', '1');
+            location.replace(url.href);
+        });
+        return;
+    }
+
+    $('clear').addEventListener('click', event => {
+        event.preventDefault();
+        if (!confirm('Delete everything ioquake3 keeps in this browser?\n\nThe downloaded demo, ' +
+                     'your own Quake III Arena files (if you added them) and your settings are deleted.'))
+            return;
+        location.href = '?clear=1';
+    });
+
+    // ---- WebGPU first: without it there is nothing to draw with -------------
+    if (!navigator.gpu) {
+        stop('This browser has no WebGPU',
+             'ioquake3 draws with WebGPU. Please use a recent Chrome or Edge, or Safari 26 or later ' +
+             '(where WebGPU is on by default).');
+        return;
+    }
+
+    // ---- audio: every AudioContext is resumed by the next gesture -----------
+    // The engine's sound device (MakeASound on miniaudio's Web Audio backend)
+    // makes its context while it starts, often outside a gesture; a context
+    // made so starts suspended, and Safari resumes one only inside a gesture.
+    const audioContexts = [];
+    for (const name of ['AudioContext', 'webkitAudioContext']) {
+        const Original = window[name];
+        if (typeof Original !== 'function') continue;
+        window[name] = class extends Original {
+            constructor(...args) {
+                super(...args);
+                audioContexts.push(this);
+            }
+        };
+    }
+    const resumeAudio = () => {
+        for (const context of audioContexts)
+            if (context.state !== 'running' && context.state !== 'closed')
+                context.resume().catch(() => {});
+    };
+    for (const type of ['pointerdown', 'keydown', 'touchend', 'click'])
+        document.addEventListener(type, resumeAudio, true);
+
+    // ---- pointer lock --------------------------------------------------------
+    // The engine asks for the pointer when the game or its menu wants the
+    // mouse (in_eacp.c), often not inside a click, and a browser grants a lock
+    // only in one. The wish is remembered (Module.qeacpPointerWantedChanged,
+    // from code/eacp/Web.cpp), and the next click on the canvas makes it.
+    let wantsLock = false;
+    const requestLock = HTMLCanvasElement.prototype.requestPointerLock;
+    HTMLCanvasElement.prototype.requestPointerLock = function(...args) {
+        try {
+            const result = requestLock.apply(this, args);
+            if (result && typeof result.catch === 'function') result.catch(() => {});
+            return result;
+        } catch (e) {
+            return undefined;
+        }
+    };
+    const takeLock = () => {
+        if (wantsLock && !document.pointerLockElement && started && !stopped) {
+            try {
+                const result = requestLock.call(canvas);
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch (e) {}
+        }
+    };
+    canvas.addEventListener('pointerdown', takeLock);
+
+    // Escape. While the pointer is locked the browser keeps the key: it ends
+    // the lock and (Chrome, Safari) the page never sees the keydown. A lock
+    // lost while the game still wanted it, with the page focused, is that
+    // Escape - unless the key did arrive, in which case it went to the game
+    // already. It is handed to the game as the key it was, so the menu opens
+    // as on the desktops; the lock comes back on the next click.
+    let lastEscape = -Infinity;
+    document.addEventListener('keydown', event => {
+        if (event.isTrusted && (event.code === 'Escape' || event.key === 'Escape'))
+            lastEscape = performance.now();
+    }, true);
+    const sendEscape = () => {
+        for (const type of ['keydown', 'keyup'])
+            canvas.dispatchEvent(new KeyboardEvent(type, {
+                key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true,
+            }));
+    };
+    document.addEventListener('pointerlockchange', () => {
+        if (document.pointerLockElement || !wantsLock || stopped || !started) return;
+        // a moment later, so a keydown the browser does deliver is counted
+        setTimeout(() => {
+            if (document.pointerLockElement || stopped) return;
+            // lost to a switch of window or tab rather than to the key
+            if (!document.hasFocus() || document.visibilityState !== 'visible') return;
+            if (performance.now() - lastEscape < 500) return;
+            canvas.focus();
+            sendEscape();
+        }, 50);
+    });
+
+    // ---- the keyboard: the game's, not the browser's ------------------------
+    // eacp prevents the default of the keys its view takes; this covers the
+    // browser's own shortcuts a player hits in passing (Ctrl/Cmd with S, F, P,
+    // D, G, H, O, U and the like, the F-keys, Backspace, Tab, Space and the
+    // arrows) while the canvas has the keyboard. Ctrl+W, Ctrl+T, Ctrl+N and
+    // Cmd+Q are the browser's whatever a page does, except in full screen with
+    // the keyboard lock (Chromium), asked for below.
+    const passToBrowser = event =>
+        (event.metaKey && /^(KeyQ|KeyW|KeyT|KeyN|KeyR|KeyL|KeyC|KeyV|KeyX)$/.test(event.code)) ||
+        (event.code === 'F5' && (event.ctrlKey || event.metaKey));
+    document.addEventListener('keydown', event => {
+        if (!started || stopped || document.activeElement !== canvas) return;
+        if (passToBrowser(event)) return;
+        if (event.ctrlKey || event.altKey || /^(F\d+|Backspace|Tab|Space|Arrow\w+|PageUp|PageDown|Home|End|Slash|Quote)$/.test(event.code))
+            event.preventDefault();
+    });
+    document.addEventListener('fullscreenchange', () => {
+        const keyboard = navigator.keyboard;
+        if (!keyboard || typeof keyboard.lock !== 'function') return;
+        if (document.fullscreenElement) keyboard.lock().catch(() => {});
+        else keyboard.unlock();
+    });
+
+    // ---- the click to play ---------------------------------------------------
+    const begin = () => {
+        if (stopped || !engineReady) return;
+        started = true;
+        overlay.classList.add('hidden');
+        overlay.classList.remove('clickable');
+        play.classList.add('hidden');
+        $('toolbar').classList.remove('hidden');
+        resumeAudio();
+        canvas.focus();
+        takeLock();
+    };
+    overlay.addEventListener('click', event => {
+        if (overlay.classList.contains('clickable')) begin();
+    });
+
+    $('fullscreen').addEventListener('click', () => {
+        if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+        else document.documentElement.requestFullscreen().catch(() => {});
+        canvas.focus();
+    });
+    $('switch').addEventListener('click', () => {
+        const url = new URL(location.href);
+        url.searchParams.set('choose', '1');
+        location.href = url.href;
+    });
+
+    // ---- the engine ---------------------------------------------------------
+    const exited = code => {
+        if (stopped) return;
+        stop(code === 0 ? 'ioquake3 has quit' : 'ioquake3 stopped with an error',
+             'Reload the page to play again.' + (code === 0 ? '' : ' The browser console has the details.'));
+    };
+
+    // What the engine's game data setup is doing (code/eacp/Web.cpp), and the
+    // full game's paks being read in (Storage.js).
+    const gameDataStatus = (kind, fraction, heading, text) => {
+        if (stopped) return;
+        if (kind === 'error') {
+            stop(heading, text + '\n\nReload the page to try again, or choose other game data ' +
+                 '(the Game data button, or ?choose=1).');
+            $('toolbar').classList.remove('hidden');
+            return;
+        }
+        if (kind === 'ready') {
+            engineReady = true;
+            if (!started) {
+                show('Ready', 'Click to play: the sound and the mouse start with it. Escape opens the ' +
+                     'game\'s menu (and frees the mouse); a click takes the mouse back.');
+                play.classList.remove('hidden');
+                overlay.classList.add('clickable');
+            }
+            return;
+        }
+        show(heading, text, kind === 'progress' ? fraction : null);
+    };
+
+    let gpuLost = false;
+    const startEngine = (kind, fullFiles) => {
+        const args = ['+set', 'qeacp_dataSetup', kind];
+        if (params.get('demoUrl')) args.push('+set', 'qeacp_demoUrl', params.get('demoUrl'));
+        args.push(...params.getAll('arg'));
+
+        show(kind === 'full' ? 'Starting Quake III Arena' : 'Starting the Quake III Arena demo',
+             'Loading the engine and asking the browser for a WebGPU device', null);
+
+        globalThis.Module = {
+            arguments: args,
+            canvas,
+            print: text => console.log(text),
+            printErr: text => {
+                console.error(text);
+                if (/^WebGPU: no device/.test(text))
+                    stop('No WebGPU device', 'The browser has WebGPU but gave no device (' + text + ').');
+                else if (/^WebGPU: the device was lost/.test(text) && !gpuLost) {
+                    gpuLost = true;
+                    stop('The graphics device was lost', text + '\n\nReload the page to start again.');
+                }
+            },
+            onExit: exited,
+            onAbort: reason => {
+                console.error('aborted: ' + reason);
+                exited(1);
+            },
+            qeacpGameDataStatus: gameDataStatus,
+            qeacpPointerWantedChanged: wanted => {
+                wantsLock = wanted;
+                if (!wanted && document.pointerLockElement) document.exitPointerLock();
+            },
+            // waited for by Storage.js before main()
+            qeacpGameData: Promise.resolve(kind === 'full' ? {kind, files: fullFiles} : {kind}),
+        };
+
+        // regression/web/run.mjs's hooks (Module.qeacpGateFrame, files to put
+        // in place), set before the page's script runs; nothing else defines
+        // it. One the page has too (onExit) is called before the page's.
+        for (const [key, value] of Object.entries(globalThis.qeacpHarness || {})) {
+            const own = globalThis.Module[key];
+            globalThis.Module[key] = typeof own === 'function' && typeof value === 'function'
+                ? (...args) => { value(...args); return own(...args); }
+                : value;
+        }
+
+        const script = document.createElement('script');
+        script.src = 'ioquake3-eacp.js';
+        script.onerror = () => stop('Could not load ioquake3-eacp.js', 'Reload the page to try again.');
+        document.body.appendChild(script);
+    };
+
+    window.addEventListener('error', e => console.error('page error: ' + e.message));
+    window.addEventListener('unhandledrejection', e => console.error('unhandled rejection: ' + e.reason));
+
+    // Asked once: a browser may evict an origin's storage under pressure
+    // (Safari after weeks without a visit) unless the origin is persistent.
+    try { navigator.storage?.persist?.().catch(() => {}); } catch (e) {}
+
+    // ---- the choice -----------------------------------------------------------
+    const playFull = async () => {
+        show('Reading your Quake III Arena files', 'From this browser\'s storage', 0);
+        try {
+            const files = await data.load();
+            data.remember('full');
+            startEngine('full', files);
+        } catch (e) {
+            stop('Your stored Quake III Arena files cannot be read',
+                 data.describe(e) + '\n\nAdd them again (Game data), or play the demo.');
+            $('toolbar').classList.remove('hidden');
+        }
+    };
+
+    const addFiles = async source => {
+        $('choose').classList.add('hidden');
+        show('Keeping your Quake III Arena files in this browser', '', 0);
+        try {
+            const result = await data.add(source, (fraction, name) =>
+                show('Keeping your Quake III Arena files in this browser', name, fraction));
+            if (!result.stored)
+                flash('Your files could not be kept in this browser (' + result.why + '): they are ' +
+                      'used for this visit only.', 12000);
+            data.remember('full');
+            startEngine('full', result.files);
+        } catch (e) {
+            $('choose').classList.remove('hidden');
+            show('Choose what to play', '');
+            flash(data.describe(e), 12000);
+        }
+    };
+
+    const chooser = async () => {
+        const [stored, demoStored] = await Promise.all([data.stored(), data.demoStored()]);
+        show('Choose what to play', 'Quake III Arena on WebGPU, in your browser.');
+        $('choose').classList.remove('hidden');
+        if (demoStored) $('playDemo').textContent = 'Play the Quake III Arena demo (kept in this browser)';
+        if (stored) {
+            $('playFull').classList.remove('hidden');
+            $('playFull').textContent = 'Play your Quake III Arena (' + stored.files.length + ' paks, ' +
+                data.megabytes(stored.total) + ', kept in this browser)';
+        }
+    };
+
+    $('playDemo').addEventListener('click', () => {
+        $('choose').classList.add('hidden');
+        data.remember('demo');
+        startEngine('demo');
+    });
+    $('playFull').addEventListener('click', () => {
+        $('choose').classList.add('hidden');
+        playFull();
+    });
+    $('pickFiles').addEventListener('click', () => $('files').click());
+    $('pickFolder').addEventListener('click', () => $('folder').click());
+    for (const id of ['files', 'folder'])
+        $(id).addEventListener('change', event => {
+            if (event.target.files && event.target.files.length) addFiles(event.target.files);
+        });
+
+    const drop = $('drop');
+    drop.addEventListener('dragover', event => {
+        event.preventDefault();
+        drop.classList.add('over');
+    });
+    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+    drop.addEventListener('drop', event => {
+        event.preventDefault();
+        drop.classList.remove('over');
+        addFiles(event.dataTransfer);
+    });
+    // a file dropped beside the box is not opened by the browser instead
+    window.addEventListener('dragover', event => event.preventDefault());
+    window.addEventListener('drop', event => event.preventDefault());
+
+    // What decides, in order: ?choose=1 shows the choice; the choice made last
+    // time (the full game only while it is still stored); otherwise (a first
+    // visit) the choice.
+    (async () => {
+        const remembered = params.has('choose') ? null : data.remembered();
+        if (params.has('choose')) {
+            const url = new URL(location.href);
+            url.searchParams.delete('choose');
+            history.replaceState(history.state, '', url.href);
+        }
+        if (remembered === 'demo') return startEngine('demo');
+        if (remembered === 'full' && await data.stored()) return playFull();
+        return chooser();
+    })();
+})();
+</script>
+</body>
+</html>

@@ -1415,6 +1415,11 @@ static qboolean NET_GetCvars( void ) {
 #ifdef DEDICATED
 	// I want server owners to explicitly turn on ipv6 support.
 	net_enabled = Cvar_Get( "net_enabled", "1", CVAR_LATCH | CVAR_ARCHIVE );
+#elif defined(__EMSCRIPTEN__)
+	// A page opens no socket of its own: no multiplayer on the Web (the local
+	// game's server and client talk over the loopback, which needs none).
+	// Read-only, so neither a config nor the console turns it on.
+	net_enabled = Cvar_Get( "net_enabled", "0", CVAR_ROM );
 #else
 	/* End users have it enabled so they can connect to ipv6-only hosts, but ipv4 will be
 	 * used if available due to ping */

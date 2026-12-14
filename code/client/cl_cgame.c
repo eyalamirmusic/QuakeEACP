@@ -25,6 +25,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "../botlib/botlib.h"
 
+#ifdef QEACP_HOST
+#include "eacp_bridge.h"
+#endif
+
 #ifdef USE_MUMBLE
 #include "libmumblelink.h"
 #endif
@@ -715,6 +719,11 @@ void CL_InitCGame( void ) {
 	vmInterpret_t		interpret;
 
 	t1 = Sys_Milliseconds();
+
+#ifdef QEACP_HOST
+	// the level's models, sounds and textures load in one blocking call
+	QEACP_Host_FadeOutSoundWhileBlocked();
+#endif
 
 	// put away the console
 	Con_Close();

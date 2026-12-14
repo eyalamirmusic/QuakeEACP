@@ -246,3 +246,6 @@ if(WIN32)
         COMMAND "$<$<BOOL:$<TARGET_RUNTIME_DLLS:${EACP_CLIENT_BINARY}>>:${CMAKE_COMMAND};-E;copy_if_different;$<TARGET_RUNTIME_DLLS:${EACP_CLIENT_BINARY}>;$<TARGET_FILE_DIR:${EACP_CLIENT_BINARY}>>"
         COMMAND_EXPAND_LISTS)
 endif()
+
+# The Web: the page, the link options and the site (Emscripten only)
+include(eacp_web)
