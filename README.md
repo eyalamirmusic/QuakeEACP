@@ -18,12 +18,10 @@ If you aren't there, then this isn't ioquake3, it's someone else's project.
 Some of the major features currently implemented are:
 
   * CMake meta-build system
-  * SDL 2 backend
-  * OpenAL sound API support (multiple speaker support and better sound
-    quality)
-  * Full x86_64 support on Linux
+  * QuakeEACP: the `ioquake3-eacp` client on eacp (window, input, D3D12 /
+    Metal / Vulkan) and MakeASound (audio); see BUILD.md
+  * 64-bit only: Windows x64, macOS x86_64/arm64, Linux x86_64/aarch64
   * VoIP support, both in-game and external support through Mumble.
-  * MinGW compilation support on Windows
   * AVI video capture of demos
   * Much improved console autocompletion
   * Persistent console history
@@ -99,51 +97,16 @@ You can make your own mod that either requires the original game data or a new g
 that does not. Please read the **Creating standalone games** section for more information
 on the latter.
 
-For *nix,
-  1. `git clone git://github.com/ioquake/ioq3.git`
-  2. `cd ioq3`
-  3. Install dependencies according to your operating system's instructions.  
-     for apt-based systems, `sudo apt install cmake libsdl2-dev`
-  4. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`
-  5. `cmake --build build`
-  6. The resulting files will be in the `build` directory.
+QuakeEACP builds one client, `ioquake3-eacp`, plus `ioq3ded` and the game
+modules; SDL, OpenGL and OpenAL are not used. BUILD.md has the details
+(Linux packages, Windows developer prompt, universal macOS builds, local eacp
+checkouts). In short, on every platform:
 
-For Windows,
-  1. Install Visual Studio Community Edition from Microsoft.
-     https://visualstudio.microsoft.com/vs/community/
-  2. Install CMake https://cmake.org/cmake/download
-  3. Clone our git repository either using the command-line or a GUI tool:  
-      `git clone git://github.com/ioquake/ioq3.git`
-  4. Compile using Visual Studio by selecting our CMakeLists.txt and clicking Build.
-  5. Or using the command-line: `cmake -S . -B build -G "Visual Studio 17 2022"`
-  6. `cmake --build build --config Release`
+  1. `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release`
+  2. `cmake --build build`
+  3. The resulting files will be in `build/Release`.
 
-For macOS,
-  1. Install XCode.
-  2. Install CMake via homebrew https://brew.sh or your package manager of choice.
-  3. `git clone git://github.com/ioquake/ioq3.git`
-  4. `cd ioq3`
-  5. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`
-  6. `cmake --build build`
-  7. Copy the resulting `ioquake3.app` in `/build/`
-     to your `/Applications/ioquake3` folder.
-
-For Emscripten,
-  1. Follow the installation instructions for the Emscripten SDK including
-     setting up the environment with emsdk_env. https://emscripten.org/
-  2. `git clone git://github.com/ioquake/ioq3.git`
-  3. `cd ioq3`
-  4. `emcmake cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`
-  5. `cmake --build build`
-  3. Copy or symlink your baseq3 pk3 files into the `build/Release/baseq3`
-     directory so they can be loaded at run-time. Only game files listed in
-     `client-config.json` will be loaded.
-  4. Start a web server serving this directory. `python3 -m http.server`
-     is an easy default that you may already have installed.
-  5. Open `http://localhost:8000/build/Release/ioquake3.html`
-     in a web browser. Open the developer console to see errors and warnings.
-  6. Debugging the C code is possible using a Chrome extension. For details
-     see https://developer.chrome.com/blog/wasm-debugging-2020
+The Web (Emscripten) build is pending: configuring for it stops with an error.
 
 Installation, for *nix
   1. Set the CMAKE_INSTALL_PREFIX to your prefered installation directory.
@@ -154,16 +117,11 @@ The following CMake variables may be set, using `-D` on the command line.
 
 ```
   BUILD_SERVER            - build the 'ioq3ded' server binary
-  BUILD_CLIENT            - build the 'ioquake3' client binary
-  BUILD_RENDERER_OPENGL1  - build the opengl1 client / renderer library
-  BUILD_RENDERER_OPENGL2  - build the opengl2 client / renderer library
+  BUILD_CLIENT            - build the 'ioquake3-eacp' client binary
   BUILD_GAME_LIBRARIES    - build the game shared libraries
   BUILD_GAME_QVMS         - build the game qvms
   BUILD_STANDALONE        - build binaries suited for stand-alone games
 
-  USE_RENDERER_DLOPEN     - build and use the renderer in a library
-  USE_OPENAL              - use OpenAL where available
-  USE_OPENAL_DLOPEN       - link with OpenAL at runtime
   USE_HTTP                - enable http download support
   USE_CODEC_VORBIS        - enable Ogg Vorbis support
   USE_CODEC_OPUS          - enable Ogg Opus support
@@ -174,38 +132,16 @@ The following CMake variables may be set, using `-D` on the command line.
   USE_INTERNAL_LIBS       - build internal libraries instead of dynamically
                             linking against system libraries; this just sets
                             the default for USE_INTERNAL_ZLIB etc.
-  USE_INTERNAL_SDL        - link against internal SDL (if available)
   USE_INTERNAL_ZLIB       - build and link against internal zlib
   USE_INTERNAL_JPEG       - build and link against internal JPEG library
   USE_INTERNAL_OGG        - build and link against internal ogg library
   USE_INTERNAL_VORBIS     - build and link against internal Vorbis library
   USE_INTERNAL_OPUS       - build and link against internal opus/opusfile libraries
 
-  EMSCRIPTEN_PRELOAD_FILE - set to 1 to package 'baseq3' (BASEGAME) directory
-                            containing pk3s and loose files as a single
-                            .data file that is loaded instead of listing
-                            individual files in client-config.json
-
   CMAKE_BUILD_TYPE        - on single config CMake, set to Debug or Release
 ```
 
 The defaults for these variables may differ depending on the target platform.
-
-
-# OpenGL ES support
-
-The opengl2 renderer (the default) supports OpenGL ES 2+. Though there
-are many missing features and the performance may not be sufficient for
-embedded System-on-a-Chip and mobile platforms.
-
-The opengl1 renderer does not have OpenGL ES support.
-
-The opengl2 renderer will try both OpenGL and OpenGL ES APIs to find one that
-works. The `r_preferOpenGLES` cvar controls which API to try first.
-Set it to -1 for auto (default), 0 for OpenGL, and 1 for OpenGL ES. It should be
-set using command line arguments:
-
-    ioquake3 +set cl_renderer opengl2 +set r_preferOpenGLES 1
 
 
 # Filesystem
@@ -283,31 +219,9 @@ the above locations, if desired.
   j_yaw_axis                        - Selects which joystick axis
                                       controls yaw.
 
-  s_useOpenAL                       - use the OpenAL sound backend if available
-  s_alPrecache                      - cache OpenAL sounds before use
-  s_alGain                          - the value of AL_GAIN for each source
-  s_alSources                       - the total number of sources (memory) to
-                                      allocate
-  s_alDopplerFactor                 - the value passed to alDopplerFactor
-  s_alDopplerSpeed                  - the value passed to alDopplerVelocity
-  s_alMinDistance                   - the value of AL_REFERENCE_DISTANCE for
-                                      each source
-  s_alMaxDistance                   - the maximum distance before sounds start
-                                      to become inaudible.
-  s_alRolloff                       - the value of AL_ROLLOFF_FACTOR for each
-                                      source
-  s_alGraceDistance                 - after having passed MaxDistance, length
-                                      until sounds are completely inaudible
-  s_alDriver                        - which OpenAL library to use
-  s_alDevice                        - which OpenAL device to use
-  s_alAvailableDevices              - list of available OpenAL devices
-  s_alInputDevice                   - which OpenAL input device to use
-  s_alAvailableInputDevices         - list of available OpenAL input devices
-  s_sdlBits                         - SDL bit resolution
-  s_sdlSpeed                        - SDL sample rate
-  s_sdlChannels                     - SDL number of channels
-  s_sdlDevSamps                     - SDL DMA buffer size override
-  s_sdlMixSamps                     - SDL mix buffer size override
+  s_masDevSamps                     - MakeASound block size (0 = 512)
+  s_masMixSamps                     - MakeASound mixer ring size override
+  s_masCapture                      - MakeASound VoIP capture
   s_backend                         - read only, indicates the current sound
                                       backend
   s_muteWhenMinimized               - mute sound when minimized
@@ -395,8 +309,6 @@ the above locations, if desired.
                                       developers should increase the mark
                                       triangle limits in cg_marks.c if they
                                       intend to use this.
-  r_sdlDriver                       - read only, indicates the SDL driver
-                                      backend being used
   r_noborder                        - Remove window decoration from window
                                       managers, like borders and titlebar.
   r_screenshotJpegQuality           - Controls quality of jpeg screenshots

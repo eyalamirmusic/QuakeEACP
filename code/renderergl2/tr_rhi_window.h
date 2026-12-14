@@ -23,10 +23,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ** tr_rhi_window.h -- the window/context half of the renderergl2 RHI.
 **
 ** These are the only calls renderergl2 makes into the platform layer for
-** its window and rendering context. Today they are implemented by
-** code/sdl/sdl_glimp.c; the eacp host supplies its own implementation
-** (Phase 4). The prototypes match the ones in renderercommon/tr_common.h,
-** which renderergl1 keeps using unchanged.
+** its window and rendering context, implemented on the eacp host
+** (renderergl2/eacp/tr_glimp_eacp.c). The prototypes match the ones in
+** renderercommon/tr_common.h.
 **
 ** GLimp_Init creates the window and context and fills glConfig (vidWidth,
 ** vidHeight, colorBits, depthBits, stencilBits, stereoEnabled,

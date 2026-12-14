@@ -774,8 +774,6 @@ qboolean Q_isintegral( float f )
 Q_vsnprintf
 
 Special wrapper function for Microsoft's broken _vsnprintf() function.
-MinGW comes with its own vsnprintf() which is not broken. mingw-w64
-however, uses Microsoft's broken _vsnprintf() function.
 =============
 */
 

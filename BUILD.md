@@ -6,8 +6,14 @@ QuakeEACP is ioquake3 on a client of its own, `ioquake3-eacp`, built on
 come in through [CPM](https://github.com/cpm-cmake/CPM.cmake) as subprojects of
 ioq3. Always configure from this directory (ioq3 is the top-level project).
 
-Requirements: CMake 3.31 or newer, a C99 and C++20 compiler, a 64-bit target
-for the client. No SDL, OpenGL or OpenAL is needed.
+Requirements: CMake 3.31 or newer, a C99 and C++20 compiler. No SDL, OpenGL
+or OpenAL is needed, and none is in the tree.
+
+Supported targets: Windows x64 (MSVC), macOS arm64 (and x86_64 in a universal
+build), Linux x86_64 and aarch64. 32-bit targets stop at configure; Emscripten
+(wasm32) is the one exception kept for the pending Web build. MinGW, the BSDs
+and the other OSes upstream ioquake3 builds on are not supported. The QVM JIT
+is x86_64 only; arm64 runs the QVM interpreter.
 
 ## Targets
 
@@ -18,9 +24,9 @@ for the client. No SDL, OpenGL or OpenAL is needed.
 - The game modules: native libraries (`BUILD_GAME_LIBRARIES`) and QVMs
   (`BUILD_GAME_QVMS`).
 
-The stock SDL2/OpenGL client `ioquake3` and its GL renderer libraries are no
-longer built. A 32-bit target builds with `-DBUILD_CLIENT=OFF` only.
-Emscripten stops at configure: the Web build on eacp's WebGPU host is pending.
+The stock SDL2/OpenGL client `ioquake3`, its GL renderers and the OpenAL
+backend are gone from the tree. Emscripten stops at configure: the Web build
+on eacp's WebGPU host is pending.
 
 ## Sound
 
