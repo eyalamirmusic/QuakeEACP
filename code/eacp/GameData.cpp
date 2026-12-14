@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <system_error>
 
 namespace QEACP::GameData
@@ -79,13 +80,26 @@ void log(const std::string& text)
     std::fprintf(stderr, "eacp game data: %s\n", text.c_str());
 }
 
-// std::getenv, which MSVC deprecates (C4996); only ever read on the main thread
-const char* environment(const char* name)
+// An environment variable's value, if it is set. MSVC deprecates std::getenv
+// (C4996), so Windows uses _dupenv_s.
+std::optional<std::string> environment(const char* name)
 {
-#ifdef _MSC_VER
-#pragma warning(suppress : 4996)
+#ifdef _WIN32
+    char* value = nullptr;
+    size_t length = 0;
+
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr)
+        return std::nullopt;
+
+    std::string result = value;
+    std::free(value);
+    return result;
+#else
+    if (const char* value = std::getenv(name))
+        return std::string(value);
+
+    return std::nullopt;
 #endif
-    return std::getenv(name);
 }
 
 std::string lower(std::string text)
@@ -123,8 +137,8 @@ std::string setupMode()
     if (auto* value = commandLineValue("qeacp_dataSetup"))
         return lower(*value);
 
-    if (auto* env = environment("QEACP_DATA_SETUP"))
-        return lower(env);
+    if (auto env = environment("QEACP_DATA_SETUP"))
+        return lower(*env);
 
     return "ask";
 }
@@ -767,7 +781,7 @@ void Setup::startDownload()
 
     downloading = true;
 
-    if (auto* force = environment("QEACP_DEMO_FORCE_FALLBACK"); force && *force && *force != '0')
+    if (auto force = environment("QEACP_DEMO_FORCE_FALLBACK"); force && !force->empty() && force->front() != '0')
     {
         failures.push_back("archive.org pak: skipped (QEACP_DEMO_FORCE_FALLBACK)");
         downloadInstaller(0);
