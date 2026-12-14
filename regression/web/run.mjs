@@ -1,7 +1,7 @@
 // The Web build's checks, in headless Chrome over the DevTools protocol.
 // Plain node (22 or later: its WebSocket), no packages.
 //
-//   node regression/web/run.mjs <smoke|gate|shots> --site <dir> --data <pak0.pk3> [options]
+//   node regression/web/run.mjs <smoke|gate|shots|scene> --site <dir> --data <pak0.pk3> [options]
 //
 //   smoke   the page as a player gets it: the demo fetched from --data (served
 //           as testdata/pak0.pk3, never from archive.org), click to play,
@@ -15,6 +15,11 @@
 //           tr_gate.c does), a PNG every 30th; --out is then a capture that
 //           `gate.sh compare <native capture> <out> --perceptual` takes.
 //   shots   smoke's run with a screenshot every --every seconds.
+//   scene   gate.sh scene on the Web: regression/scenes/<--scene>.cfg run
+//           after start-up (+exec scene.cfg) with gate.sh's scene autoexec
+//           and --set lines, its marked frames read back as gate's are
+//           (@CAPTURE@ is the Web's capture), a PNG of each; --assets puts
+//           a directory's files (a pk3 of test textures) in demoq3.
 //
 //   --site <dir>        the laid-out site (build-web/site)
 //   --data <file>       the demo's pak0.pk3
@@ -25,8 +30,12 @@
 //   --map <name>        smoke/shots: the map (q3dm1); none for no map, the
 //                       game's first menu
 //   --profile <name>    gate: default or showcase, as gate.sh
-//   --set <cvar=value>  gate: one more set line for the autoexec (repeatable)
-//   --size <WxH>        the window (gate: 640x480; otherwise 1280x720)
+//   --set <cvar=value>  gate, scene: one more set line for the autoexec
+//                       (repeatable)
+//   --scene <name>      scene: regression/scenes/<name>.cfg
+//   --assets <dir>      gate, scene: files put in demoq3 before main()
+//                       (gate.sh scene's --assets)
+//   --size <WxH>        the window (gate, scene: 640x480; otherwise 1280x720)
 //   --timeout <n>       give up after n seconds (300)
 //   --headful           a visible window instead of headless
 //   --base <path>       serve the site under this path only (/QuakeEACP/, as
@@ -60,6 +69,15 @@ import zlib from 'node:zlib';
 
 const here = path.dirname(new URL(import.meta.url).pathname);
 const gateDemo = path.join(here, '..', 'demos', 'gate.dm_68');
+const scenes = path.join(here, '..', 'scenes');
+
+// gate.sh's do_scene autoexec (com_maxfps 0: the eacp build's)
+const sceneState = [
+    'set r_mode -1', 'set r_customwidth 640', 'set r_customheight 480', 'set r_fullscreen 0',
+    'set r_noborder 0', 'set s_initsound 0', 'set in_mouse 0', 'set com_introplayed 1',
+    'set cl_renderer opengl2', 'set sv_pure 0', 'set bot_enable 0', 'set r_gateCaptureEvery 1',
+    'set r_drawSunRays 0', 'set r_flares 0', 'set con_notifytime 0', 'set cg_drawFPS 0',
+    'set cg_lagometer 0', 'set com_maxfps 0', 'set r_swapInterval 0'];
 
 // gate.sh's pinned_state and profile_state
 const pinnedState = [
@@ -85,8 +103,8 @@ function parse(argv)
     const options = {mode: argv[0], seconds: 20, every: 5, map: 'q3dm1', profile: 'default',
                      sets: [], timeout: 300, headful: false, size: null};
 
-    if (!['smoke', 'gate', 'shots'].includes(options.mode))
-        die('usage: run.mjs <smoke|gate|shots> --site <dir> --data <pak0.pk3> [options]');
+    if (!['smoke', 'gate', 'shots', 'scene'].includes(options.mode))
+        die('usage: run.mjs <smoke|gate|shots|scene> --site <dir> --data <pak0.pk3> [options]');
 
     for (let i = 1; i < argv.length; i++)
     {
@@ -104,6 +122,8 @@ function parse(argv)
             case '--map': options.map = value(); break;
             case '--profile': options.profile = value(); break;
             case '--set': options.sets.push(value()); break;
+            case '--scene': options.scene = value(); break;
+            case '--assets': options.assets = path.resolve(value()); break;
             case '--size': options.size = value(); break;
             case '--timeout': options.timeout = Number(value()); break;
             case '--headful': options.headful = true; break;
@@ -120,9 +140,13 @@ function parse(argv)
         die('--data must be the demo\'s pak0.pk3');
     if (!profiles[options.profile])
         die(`unknown profile ${options.profile}`);
+    if (options.mode === 'scene' && !fs.existsSync(path.join(scenes, `${options.scene}.cfg`)))
+        die(`scene needs --scene <name>, one of regression/scenes/<name>.cfg`);
+    if (options.assets && !fs.statSync(options.assets, {throwIfNoEntry: false})?.isDirectory())
+        die('--assets must be a directory');
 
     options.out ??= path.resolve(`web-${options.mode}-${Date.now()}`);
-    options.size ??= options.mode === 'gate' ? '640x480' : '1280x720';
+    options.size ??= ['gate', 'scene'].includes(options.mode) ? '640x480' : '1280x720';
     options.chrome ??= process.platform === 'darwin'
         ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
         : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
@@ -299,11 +323,17 @@ function serve(options, capture, log)
             return;
         }
 
+        // --assets: qeacp/assets/<name>, one of the directory's own files
+        const asset = options.assets && url.pathname.startsWith('/qeacp/assets/')
+            ? assetFiles(options).find(name => name === decodeURIComponent(url.pathname.slice(14)))
+            : undefined;
+
         const file = url.pathname === '/testdata/pak0.pk3'
             ? options.data
+            : asset !== undefined ? path.join(options.assets, asset)
             : path.join(options.site, path.normalize(decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)));
 
-        if (!file.startsWith(options.site) && file !== options.data || !fs.existsSync(file)
+        if (!file.startsWith(options.site) && file !== options.data && asset === undefined || !fs.existsSync(file)
             || !fs.statSync(file).isFile())
         {
             log(`run.mjs: 404 for ${request.url}`);
@@ -505,22 +535,56 @@ async function launchSafari(options)
     return browser;
 }
 
+// --assets' files (top level only, as gate.sh copies a flat directory)
+function assetFiles(options)
+{
+    return fs.readdirSync(options.assets).filter(name => fs.statSync(path.join(options.assets, name)).isFile());
+}
+
 // The page's side: the gate's readback, and the frame counter smoke reads.
 function harnessScript(options)
 {
     const files = [];
+    const home = '/home/web_user/.local/share/Quake3/demoq3';
+    const sets = options.sets.map(set => set.startsWith('set ') ? set : `set ${set.replace('=', ' ')}`);
 
     if (options.mode === 'gate')
     {
-        const autoexec = [...pinnedState, ...profiles[options.profile],
-                          ...options.sets.map(set => set.startsWith('set ') ? set : `set ${set.replace('=', ' ')}`),
+        const autoexec = [...pinnedState, ...profiles[options.profile], ...sets,
                           'set r_gateCapture web'].join('\n') + '\n';
-        const home = '/home/web_user/.local/share/Quake3/demoq3';
         files.push({path: `${home}/autoexec.cfg`, base64: Buffer.from(autoexec).toString('base64')});
         files.push({path: `${home}/demos/gate.dm_68`, base64: fs.readFileSync(gateDemo).toString('base64')});
     }
+    else if (options.mode === 'scene')
+    {
+        // gate.sh's do_scene: comments and blank lines dropped, @CAPTURE@
+        // the Web's capture (any non-empty r_gateCapture)
+        const scene = fs.readFileSync(path.join(scenes, `${options.scene}.cfg`), 'utf8').replace(/\r/g, '')
+                          .split('\n').filter(l => !/^\s*(\/\/|$)/.test(l))
+                          .map(l => l.replaceAll('@CAPTURE@', 'web')).join('\n') + '\n';
+        const autoexec = [...sceneState, ...sets].join('\n') + '\n';
+        files.push({path: `${home}/autoexec.cfg`, base64: Buffer.from(autoexec).toString('base64')});
+        files.push({path: `${home}/scene.cfg`, base64: Buffer.from(scene).toString('base64')});
+    }
+
+    // big files (a pk3) are fetched by the page, not inlined in its <head>;
+    // synchronously, so they are there before the page's own script runs
+    const urls = options.assets && ['gate', 'scene'].includes(options.mode)
+        ? assetFiles(options).map(name => ({path: `${home}/${name}`, url: `qeacp/assets/${encodeURIComponent(name)}`}))
+        : [];
 
     return `(() => {
+    const fetchNow = url => {
+        const request = new XMLHttpRequest();
+        request.open('GET', url, false);
+        request.overrideMimeType('text/plain; charset=x-user-defined');
+        request.send();
+        if (request.status !== 200) throw new Error(url + ': ' + request.status);
+        const text = request.responseText;
+        const bytes = new Uint8Array(text.length);
+        for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xFF;
+        return bytes;
+    };
     ${options.choose ? '' : "localStorage.setItem('ioquake3.gameData', 'demo');"}
     const decode = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
     const state = window.qeacpHarnessState = {frames: 0, gateFrames: 0, pending: 0, errors: [], exited: null};
@@ -590,7 +654,8 @@ function harnessScript(options)
     }
     window.qeacpAfterSubmit = run => afterSubmit.push(run);
     window.qeacpHarness = {
-        qeacpFiles: ${JSON.stringify(files)}.map(f => ({path: f.path, data: decode(f.base64)})),
+        qeacpFiles: ${JSON.stringify(files)}.map(f => ({path: f.path, data: decode(f.base64)}))
+            .concat(${JSON.stringify(urls)}.map(f => ({path: f.path, data: fetchNow(f.url)}))),
         qeacpGateFrame: (frame, width, height, writePng) =>
             afterSubmit.push(() => capture(frame, width, height, writePng)),
         onExit: code => { state.exited = code; },
@@ -672,6 +737,8 @@ async function main()
     const query = new URLSearchParams({demoUrl: 'testdata/pak0.pk3'});
     if (options.mode === 'gate')
         ['+demo', 'gate'].forEach(arg => query.append('arg', arg));
+    else if (options.mode === 'scene')
+        ['+exec', 'scene.cfg'].forEach(arg => query.append('arg', arg));
     else if (options.map !== 'none')
         ['+set', 'sv_pure', '0', '+map', options.map].forEach(arg => query.append('arg', arg));
 
@@ -685,9 +752,10 @@ async function main()
         console.log(`run.mjs: ${name}`);
     };
 
-    if (options.mode === 'gate')
+    if (options.mode === 'gate' || options.mode === 'scene')
     {
-        // the demo plays to its end and quits (nextdemo quit)
+        // the demo plays to its end and quits (nextdemo quit), as a scene's
+        // cfg ends
         let last;
         for (;;)
         {
@@ -700,11 +768,14 @@ async function main()
         hashes.sort((a, b) => a[0] - b[0]);
         fs.writeFileSync(path.join(options.out, 'hashes.txt'), hashes.map(([n, h]) => `${n},${h}\n`).join(''));
         fs.writeFileSync(path.join(options.out, 'meta.txt'),
-                         [`label=${path.basename(options.out)}`, `profile=${options.profile}`, `box=web-${options.browser}`,
+                         [`label=${path.basename(options.out)}`,
+                          options.mode === 'scene' ? `mode=scene ${options.scene}` : `profile=${options.profile}`,
+                          ...(options.assets ? [`assets=${options.assets}`] : []),
+                          ...options.sets.map(set => `set=${set}`), `box=web-${options.browser}`,
                           `date=${new Date().toISOString()}`, `frames=${hashes.length}`,
                           `seconds=${Math.round((Date.now() - started) / 1000)}`, `exit=${last.exited}`,
                           `webgpu_errors=${webgpuErrors}`, ...last.errors.map(e => `error=${e}`)].join('\n') + '\n');
-        console.log(`run.mjs: gate: ${hashes.length} frames, exit ${last.exited}, ${webgpuErrors} WebGPU errors, `
+        console.log(`run.mjs: ${options.mode}: ${hashes.length} frames, exit ${last.exited}, ${webgpuErrors} WebGPU errors, `
                     + `${last.errors.length} capture errors -> ${options.out}`);
         return finish(hashes.length > 0 && !webgpuErrors && !last.errors.length ? 0 : 1);
     }
