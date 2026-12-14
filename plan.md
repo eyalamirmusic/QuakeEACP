@@ -1795,7 +1795,17 @@ nothing else. Deleting the sources and the rename stay non-goals (top).
   `tr_rhi_gl.c`, `tr_rhi_gl_dsa.c`, `tr_glsl_gl.c`, `tr_extensions.c`,
   `renderercommon/tr_subs.c`. `code/web/` is used only by the unreachable
   `emscripten.cmake`.
-- Verified: (filled in below)
+- Verified from scratch (fresh worktree and build dir per box, `cmake -G Ninja
+  -DCMAKE_BUILD_TYPE=Release`, since removed): `macbook` 1205/1205 steps,
+  `linux` 1596, `win` (MSVC) 1447. Each builds `ioquake3-eacp`, `ioq3ded`, the
+  game modules and QVMs only; no SDL in the configure or cache; `otool -L`, `ldd`
+  and `dumpbin /dependents` show no SDL, GL or OpenAL. Warnings are the known
+  ones only (`bytesPerTexel`, gcc LTO `l_memory.c`/opus, lcc, ld alignment,
+  MSVC C4996 `getenv` in `GameData.cpp` with unchanged flags). Gate `menu` and
+  `capture` (default `--exe`) on all three (win-desktop, macbook, headless KWin
+  on linux): 800/800 frames hash-identical to `p5fi-eacp-def`,
+  `p5fi-mac-eacp-def` and `p5fb-vk-eacp-def`. Emscripten configure stops with
+  the error (studio, configure only). CI and CPack not run.
 
 ### Phase 7: the other platforms and CI
 
