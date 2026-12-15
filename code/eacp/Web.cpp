@@ -60,6 +60,14 @@ EM_JS(void, qeacp_web_set_gameplay_input, (int gameplay), {
 // run, and the browser plays the node's last block over and over - a buzz for
 // as long as the load takes.
 //
+// A threads build (QEACP_WEB_THREADS) plays through MakeASound's AudioWorklet
+// instead, whose callback runs on the browser's audio thread and goes on
+// reading the mixer's ring while the page's thread is busy, as a desktop
+// device does (Host.cpp's no-op): miniaudio has no ScriptProcessorNode for it,
+// so this finds no device and does nothing. Where the worklet could not
+// start, MakeASound's fallback is a ScriptProcessor of its own, which this
+// does not reach either.
+//
 // This puts a GainNode between the node and the speakers (once per device) and
 // ramps it down. An AudioParam ramp is carried out by the browser's audio
 // thread, so it runs while the page's thread is blocked. The fade back in is

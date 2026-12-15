@@ -285,6 +285,12 @@ function serve(options, capture, log)
     {
         const url = new URL(request.url, 'http://localhost');
 
+        // Cross-origin isolated, as a threads build (QEACP_WEB_THREADS) needs
+        // for its SharedArrayBuffer; a one-thread build runs the same under
+        // them. The page's coi-serviceworker.js then has nothing to do.
+        response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+        response.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
+
         // --base: the site only under that path, as GitHub Pages serves a
         // project's (/<repo>/), so a path that is not relative fails here
         if (!url.pathname.startsWith(options.base))

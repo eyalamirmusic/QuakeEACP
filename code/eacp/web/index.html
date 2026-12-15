@@ -1,6 +1,9 @@
 <!doctype html>
 <html lang="en">
 <head>
+<!-- first, so a page that has to reload for cross-origin isolation does so
+     before anything else loads (coi-serviceworker.js.in) -->
+<script src="coi-serviceworker.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ioquake3</title>
@@ -265,10 +268,35 @@
         return;
     }
 
+    // ---- cross-origin isolation: a threads build needs it --------------------
+    // A threads build (QEACP_WEB_THREADS) shares its memory with the
+    // AudioWorklet the sound plays through, which needs a SharedArrayBuffer,
+    // which needs the page cross-origin isolated (coi-serviceworker.js, first
+    // in <head>, says how that went). A one-thread build loads anywhere.
+    const notIsolated = () => stop('This page could not be cross-origin isolated',
+        'ioquake3 plays its sound on a thread of its own, which needs the page cross-origin ' +
+        'isolated (COOP/COEP), set here by a service worker. ' +
+        (window.qeacpIsolation.state === 'unavailable'
+            ? 'This browser gives the page none (a private window may not).'
+            : 'Reload the page (a hard reload skips the service worker).'));
+    const isolation = window.qeacpIsolation;
+    if (isolation && isolation.threads && !window.crossOriginIsolated) {
+        if (isolation.state === 'reloading') {
+            // the page reloads once the worker is in; if it cannot be, this
+            show('Preparing the page', 'Installing what lets the sound run on a thread of its own, ' +
+                 'then reloading once.');
+            window.addEventListener('qeacpisolation', notIsolated, {once: true});
+        } else {
+            notIsolated();
+        }
+        return;
+    }
+
     // ---- audio: every AudioContext is resumed by the next gesture -----------
-    // The engine's sound device (MakeASound on miniaudio's Web Audio backend)
-    // makes its context while it starts, often outside a gesture; a context
-    // made so starts suspended, and Safari resumes one only inside a gesture.
+    // The engine's sound device (MakeASound: an AudioWorklet in a threads
+    // build, else miniaudio's ScriptProcessor) makes its context while it
+    // starts, often outside a gesture; a context made so starts suspended,
+    // and Safari resumes one only inside a gesture.
     const audioContexts = [];
     for (const name of ['AudioContext', 'webkitAudioContext']) {
         const Original = window[name];

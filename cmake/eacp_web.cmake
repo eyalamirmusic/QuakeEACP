@@ -3,12 +3,15 @@
 # the client target exists; the platform's switches (no server, no native
 # game libraries, no HTTP/VoIP/Mumble) are cmake/platforms/emscripten.cmake's.
 #
-# The engine runs on eacp's WebGPU host, one thread, its frame stepped from
-# the GPUView's requestAnimationFrame (code/eacp/View.cpp) with com_maxfps 0,
-# so it needs neither Asyncify nor JSPI. The page (code/eacp/web/) chooses the
-# game data before the engine is loaded, unlocks the audio and the pointer
-# with its click to play, and keeps the player's files in the browser's
-# storage (code/eacp/web/Storage.js).
+# The engine runs on eacp's WebGPU host, on the page's thread, its frame
+# stepped from the GPUView's requestAnimationFrame (code/eacp/View.cpp) with
+# com_maxfps 0, so it needs neither Asyncify nor JSPI. Under QEACP_WEB_THREADS
+# (the top CMakeLists.txt) it is an eacp THREADS executable: MakeASound's
+# device callback then runs on an AudioWorklet thread, and the page has to be
+# cross-origin isolated. The page (code/eacp/web/) chooses the game data
+# before the engine is loaded, unlocks the audio and the pointer with its
+# click to play, and keeps the player's files in the browser's storage
+# (code/eacp/web/Storage.js).
 
 if(NOT EMSCRIPTEN)
     return()
@@ -24,8 +27,18 @@ target_sources(${EACP_CLIENT_BINARY} PRIVATE
 # with Apps::quit, the uncaught-exception hook and the IDBFS mount on
 # ~/.local/share (eacp's Docs/Web.md). Its generic <app>.html stays in the
 # build tree, for Launch.mjs; the site gets ours (below).
-eacp_web_executable(${EACP_CLIENT_BINARY} NO_GALLERY
+#
+# THREADS links -pthread (eacp-web-threads) and marks the target
+# EACP_WEB_THREADS, which is what MakeASound reads to link its AudioWorklet
+# backend into it (-sAUDIO_WORKLET, -sWASM_WORKERS; its Lib/Devices.cmake).
+if(QEACP_WEB_THREADS)
+    set(_qeacp_web_threads THREADS)
+else()
+    set(_qeacp_web_threads "")
+endif()
+eacp_web_executable(${EACP_CLIENT_BINARY} NO_GALLERY ${_qeacp_web_threads}
     DESCRIPTION "Quake III Arena (ioquake3) on eacp's WebGPU host")
+unset(_qeacp_web_threads)
 
 # After eacp's, so these win where they overlap (its stack is 1 MB). ioq3's
 # renderer and botlib put large arrays on the stack, as on the desktops (8 MB
@@ -50,10 +63,24 @@ set_property(TARGET ${EACP_CLIENT_BINARY} APPEND PROPERTY
 # engine runs), ioquake3-eacp.js and ioquake3-eacp.wasm. No game data: the
 # demo is fetched from archive.org at run time and the full game is the
 # player's own.
+#
+# And coi-serviceworker.js, written here with QEACP_WEB_THREADS in it: in a
+# threads build it makes the page cross-origin isolated on a host that
+# cannot send COOP/COEP itself (GitHub Pages); in a one-thread build it does
+# nothing but unregister a worker an earlier threads build left.
 set(QEACP_WEB_SITE_DIR ${CMAKE_BINARY_DIR}/site CACHE INTERNAL "")
+if(QEACP_WEB_THREADS)
+    set(QEACP_WEB_THREADS_JS true)
+else()
+    set(QEACP_WEB_THREADS_JS false)
+endif()
+configure_file(${QEACP_WEB_DIR}/coi-serviceworker.js.in
+    ${CMAKE_CURRENT_BINARY_DIR}/coi-serviceworker.js @ONLY)
+unset(QEACP_WEB_THREADS_JS)
 set(_qeacp_web_page_files
     ${QEACP_WEB_DIR}/index.html
-    ${QEACP_WEB_DIR}/GameData.js)
+    ${QEACP_WEB_DIR}/GameData.js
+    ${CMAKE_CURRENT_BINARY_DIR}/coi-serviceworker.js)
 
 add_custom_command(TARGET ${EACP_CLIENT_BINARY} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${QEACP_WEB_SITE_DIR}"

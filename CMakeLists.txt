@@ -44,14 +44,40 @@ option(USE_INTERNAL_VORBIS "Use internal copy of vorbis" ${USE_INTERNAL_LIBS})
 option(USE_INTERNAL_OPUS "Use internal copy of opus" ${USE_INTERNAL_LIBS})
 
 if(EMSCRIPTEN)
-    # The Web: ioquake3-eacp on eacp's WebGPU host, wasm32, one thread
+    # The Web: ioquake3-eacp on eacp's WebGPU host, wasm32
     # (cmake/platforms/emscripten.cmake, cmake/eacp_web.cmake, code/eacp/web/).
+    # The engine runs on the page's thread; with QEACP_WEB_THREADS the sound
+    # device's callback runs on an AudioWorklet thread of its own.
     #
     # Every object in a web link - eacp's, MakeASound's and ioq3's - has to be
     # compiled with the same exception model, wasm's own, so it is set here,
     # before any dependency or target exists.
     add_compile_options(-fwasm-exceptions)
     add_link_options(-fwasm-exceptions)
+
+    # QEACP_WEB_THREADS: the client is an eacp THREADS executable (-pthread,
+    # shared memory), so MakeASound plays through its AudioWorklet backend -
+    # the mixer's ring read on the audio thread, as on the desktops - rather
+    # than miniaudio's ScriptProcessor on the page's thread. Such a page loads
+    # only cross-origin isolated (COOP same-origin, COEP require-corp; the site
+    # brings a service worker that sets them where the host cannot,
+    # code/eacp/web/coi-serviceworker.js). OFF is the one-thread build, which
+    # any static host serves as it is.
+    #
+    # A shared-memory link takes only objects compiled with atomics and bulk
+    # memory: eacp's and MakeASound's trees are (EACP_WEB_ATOMICS), and ioq3's
+    # own get them here.
+    option(QEACP_WEB_THREADS "Web: threads, and the sound on an AudioWorklet (needs COOP/COEP)" ON)
+    if(QEACP_WEB_THREADS)
+        set(EACP_WEB_ATOMICS ON CACHE BOOL "Compile the web build with atomics, for THREADS apps" FORCE)
+        add_compile_options(-matomics -mbulk-memory)
+
+        # The engine starts no thread of its own (the AudioWorklet is a Wasm
+        # Worker, not a pthread), so no pool of pthread workers is started
+        # with the page.
+        set(EACP_WEB_PTHREAD_POOL_SIZE 0 CACHE STRING
+            "Workers a THREADS web executable starts with (-sPTHREAD_POOL_SIZE)")
+    endif()
 
     # Nothing here uses C++20 modules, and the scan for them runs without the
     # include paths Emscripten's ports (--use-port=emdawnwebgpu) add at compile

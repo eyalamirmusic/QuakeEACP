@@ -1,0 +1,123 @@
+// ioquake3-eacp in the browser: cross-origin isolation where the host cannot
+// send the headers (GitHub Pages). cmake/eacp_web.cmake writes it into the
+// site as coi-serviceworker.js, with QEACP_WEB_THREADS below.
+//
+// A threads build (QEACP_WEB_THREADS) shares the wasm memory with the
+// AudioWorklet MakeASound plays through, and a SharedArrayBuffer exists only
+// in a cross-origin isolated page: one served with
+//
+//   Cross-Origin-Opener-Policy: same-origin
+//   Cross-Origin-Embedder-Policy: require-corp
+//
+// A host that sends them (regression/web/run.mjs, any server configured so)
+// needs nothing from this file: the page is isolated and it does nothing. A
+// host that cannot gets them from this file as a service worker, which
+// answers every request of the page with the headers added. A service worker
+// controls a page only from its next load, so the first visit registers it
+// and reloads once (at most once per tab, sessionStorage); a page still not
+// isolated after that is reported to the page as failed.
+//
+// The same file is both: a classic <script> first in index.html's <head>,
+// and the service worker that script registers. The page reads the outcome
+// from window.qeacpIsolation.state:
+//
+//   'isolated'     crossOriginIsolated: the engine can load
+//   'reloading'    the service worker is being installed; the page reloads
+//   'failed'       not isolated after the reload (a hard reload bypasses the
+//                  worker: a plain reload fixes it)
+//   'unavailable'  no service worker here (not a secure context, a private
+//                  window that has none)
+//
+// A one-thread build (QEACP_WEB_THREADS OFF) needs none of it: there the
+// script unregisters a worker an earlier threads build may have left, and the
+// worker, if one still runs, adds nothing.
+
+(() => {
+    'use strict';
+
+    const threads = @QEACP_WEB_THREADS_JS@;
+
+    // ---- the service worker ----------------------------------------------
+    if (typeof window === 'undefined') {
+        self.addEventListener('install', () => self.skipWaiting());
+        self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+
+        if (!threads)
+            return;
+
+        self.addEventListener('fetch', event => {
+            const request = event.request;
+            // a devtools quirk: only-if-cached is valid for same-origin only
+            if (request.cache === 'only-if-cached' && request.mode !== 'same-origin')
+                return;
+
+            event.respondWith(fetch(request).then(response => {
+                // opaque (no-cors) responses cannot be rewritten
+                if (response.status === 0)
+                    return response;
+
+                const headers = new Headers(response.headers);
+                headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+                headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+                headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+                return new Response(response.body, {
+                    status: response.status,
+                    statusText: response.statusText,
+                    headers,
+                });
+            }));
+        });
+        return;
+    }
+
+    // ---- the page ---------------------------------------------------------
+    const reloadedKey = 'ioquake3.coiReloaded';
+    const state = value => {
+        window.qeacpIsolation = {threads, state: value};
+    };
+
+    const unregister = () => {
+        navigator.serviceWorker?.getRegistrations?.().then(registrations => {
+            for (const registration of registrations)
+                if ((registration.active?.scriptURL || '').endsWith('/coi-serviceworker.js'))
+                    registration.unregister();
+        }).catch(() => {});
+    };
+
+    if (!threads) {
+        unregister();
+        return;
+    }
+
+    if (window.crossOriginIsolated) {
+        try { sessionStorage.removeItem(reloadedKey); } catch (e) {}
+        state('isolated');
+        return;
+    }
+
+    if (!window.isSecureContext || !navigator.serviceWorker) {
+        state('unavailable');
+        return;
+    }
+
+    let reloaded = false;
+    try { reloaded = sessionStorage.getItem(reloadedKey) === '1'; } catch (e) {}
+
+    if (reloaded) {
+        // let the next visit (or a plain reload) try again
+        try { sessionStorage.removeItem(reloadedKey); } catch (e) {}
+        state('failed');
+        return;
+    }
+
+    state('reloading');
+    navigator.serviceWorker.register(document.currentScript.src).then(() =>
+        navigator.serviceWorker.ready).then(() => {
+        try { sessionStorage.setItem(reloadedKey, '1'); } catch (e) {}
+        location.reload();
+    }).catch(error => {
+        console.error('coi-serviceworker: ' + error);
+        state('unavailable');
+        window.dispatchEvent(new Event('qeacpisolation'));
+    });
+})();
