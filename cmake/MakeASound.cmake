@@ -23,15 +23,18 @@ endif()
 
 include(CPM)
 
-# Pinned: develop at 34a0241d, the MakeASound every platform (the Web
-# included, on miniaudio's Web Audio backend) was built and accepted against.
+# Pinned: develop at 609d466c (#170), which adds the Web's AudioWorklet
+# backend: an eacp THREADS executable (the Web build under QEACP_WEB_THREADS)
+# plays through an AudioWorklet, off the page's thread, with miniaudio's
+# ScriptProcessor as its fallback. Before it, 34a0241d, the MakeASound every
+# platform was first built and accepted against.
 # A pin change here moves existing build dirs on their next configure; an
 # -DMAKEASOUND_GIT_TAG=<other> is kept until -UMAKEASOUND_GIT_TAG
 # (utils/pinned_git_tag).
 include(utils/pinned_git_tag)
-pinned_git_tag(MAKEASOUND_GIT_TAG "34a0241dccaa6507002433c1beba5389428d6158"
+pinned_git_tag(MAKEASOUND_GIT_TAG "609d466c54f588ab385174f320b9b1ac2a974221"
     "The MakeASound branch, tag or commit to build against"
-    EARLIER develop)
+    EARLIER develop 34a0241dccaa6507002433c1beba5389428d6158)
 
 CPMAddPackage(
     NAME MakeASound
