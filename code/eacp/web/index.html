@@ -57,6 +57,7 @@
   .small { font-size: 13px; color: #999; }
   a { color: #e8955a; }
   #play { margin-top: 18px; font-size: 20px; color: #fff; }
+  #credits { margin-top: 20px; padding-top: 12px; border-top: 1px solid #2b2f35; }
   #toolbar { position: fixed; right: 10px; top: 10px; z-index: 3; display: flex; gap: 8px; }
   #toolbar button { padding: 4px 10px; font-size: 13px; background: rgba(30, 30, 30, 0.7); }
   #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 4;
@@ -105,6 +106,16 @@
     </div>
 
     <div id="play" class="hidden">Click to play</div>
+
+    <div id="credits" class="small">
+      Based on <a href="https://github.com/ioquake/ioq3" target="_blank" rel="noopener">ioquake3</a>,
+      from id Software's
+      <a href="https://github.com/id-Software/Quake-III-Arena" target="_blank" rel="noopener">Quake III
+        Arena source</a> (GPLv2). Ported to the Web by
+      <a href="https://github.com/eyalamirmusic" target="_blank" rel="noopener">Eyal&nbsp;Amir</a> with
+      <a href="https://github.com/eyalamirmusic/eacp" target="_blank" rel="noopener">EACP</a> and
+      <a href="https://github.com/eyalamirmusic/MakeASound" target="_blank" rel="noopener">MakeASound</a>.
+    </div>
   </div>
 </div>
 
@@ -303,6 +314,8 @@
     overlay.addEventListener('click', event => {
         if (overlay.classList.contains('clickable')) begin();
     });
+    // a credit link opens its tab without also starting the game
+    $('credits').addEventListener('click', event => event.stopPropagation());
 
     $('fullscreen').addEventListener('click', () => {
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
