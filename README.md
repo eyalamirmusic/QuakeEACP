@@ -1,3 +1,54 @@
+# QuakeEACP
+
+[![Pages](https://github.com/eyalamirmusic/QuakeEACP/actions/workflows/pages.yml/badge.svg)](https://github.com/eyalamirmusic/QuakeEACP/actions/workflows/pages.yml)
+
+**Play it in your browser: https://eyalamirmusic.github.io/QuakeEACP/**
+
+QuakeEACP is [ioquake3](https://github.com/ioquake/ioq3) ported by
+[Eyal Amir](https://github.com/eyalamirmusic) off SDL2, OpenGL and OpenAL and
+onto his own frameworks:
+
+  * [EACP](https://github.com/eyalamirmusic/eacp) for the window, app loop,
+    input, threads and GPU. ioquake3's renderergl2 runs on EACP's graphics
+    layer, on D3D12, Metal, Vulkan and WebGPU, with all of its advanced
+    features (HDR, MSAA, sun shadows, SSAO, cubemaps, ...).
+  * [MakeASound](https://github.com/eyalamirmusic/MakeASound) for audio: the
+    engine's software mixer plays through it.
+
+The client is `ioquake3-eacp`; the dedicated server `ioq3ded` and the game
+modules are built as before. No SDL, OpenGL or OpenAL is needed.
+
+Supported platforms:
+
+  * **macOS** (Metal): arm64, or a universal arm64/x86_64 build
+  * **Windows** x64 (D3D12), built with MSVC
+  * **Linux** x86_64 and aarch64 (Vulkan)
+  * **Web** (Emscripten, WebGPU) in Chrome/Edge and desktop Safari 26+:
+    https://eyalamirmusic.github.io/QuakeEACP/. The page downloads the Quake 3
+    demo from archive.org in your browser, or takes your own `pak*.pk3` files;
+    no game data is hosted. Networking and VoIP are off on the Web.
+
+### Building
+
+CMake 3.31 or newer and a C99/C++20 compiler; EACP and MakeASound are
+fetched by CMake. On macOS and Linux:
+
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build
+
+On Windows, run the same from an x64 Visual Studio developer environment.
+For the Web, configure with `emcmake cmake -S . -B build-web -G Ninja
+-DCMAKE_BUILD_TYPE=Release` and build; the site is laid out in
+`build-web/site` (this is what CI deploys to GitHub Pages on every push to
+`main`). See [BUILD.md](BUILD.md) for the details.
+
+As with ioquake3, the desktop builds need the Quake 3 game data (`baseq3`)
+from your own copy of the game.
+
+The rest of this file is ioquake3's README.
+
+---
+
 ![Build](https://github.com/ioquake/ioq3/workflows/Build/badge.svg)
 
                    ,---------------------------------------.

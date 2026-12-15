@@ -132,8 +132,8 @@ repo's workarounds; verified on all three boxes and the Web. Neither is on
 6. Zero build warnings on every supported target.
 
 Supported targets: Windows x64 (MSVC), macOS arm64 (and x86_64 in a universal
-build), Linux x86_64 and aarch64, and the Web (`code/web/`,
-`cmake/platforms/emscripten.cmake` stay). Progress on 1, 5 and 6 is recorded in
+build), Linux x86_64 and aarch64, and the Web (`code/eacp/web/`,
+`cmake/eacp_web.cmake`, `cmake/platforms/emscripten.cmake`). Progress on 1, 5 and 6 is recorded in
 Phase 6, "Dead code and warnings".
 
 **Non-goals** (dropped from the plan; the as-built records below stay as history):

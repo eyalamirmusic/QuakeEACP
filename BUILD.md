@@ -10,23 +10,23 @@ Requirements: CMake 3.31 or newer, a C99 and C++20 compiler. No SDL, OpenGL
 or OpenAL is needed, and none is in the tree.
 
 Supported targets: Windows x64 (MSVC), macOS arm64 (and x86_64 in a universal
-build), Linux x86_64 and aarch64. 32-bit targets stop at configure; Emscripten
-(wasm32) is the one exception kept for the pending Web build. MinGW, the BSDs
+build), Linux x86_64 and aarch64, and the Web (Emscripten, wasm32, WebGPU; see
+[The Web](#the-web)). 32-bit targets other than wasm32 stop at configure.
+MinGW, the BSDs
 and the other OSes upstream ioquake3 builds on are not supported. The QVM JIT
 is x86_64 only; arm64 runs the QVM interpreter.
 
 ## Targets
 
 - `ioquake3-eacp` (`BUILD_CLIENT`, default `ON`): the client, with renderergl2
-  on eacp (D3D12, Metal, Vulkan) linked in. `-DQEACP_RENDERER=NULL` links the
+  on eacp (D3D12, Metal, Vulkan, WebGPU) linked in. `-DQEACP_RENDERER=NULL` links the
   null renderer instead.
 - `ioq3ded` (`BUILD_SERVER`, default `ON`): the dedicated server.
 - The game modules: native libraries (`BUILD_GAME_LIBRARIES`) and QVMs
   (`BUILD_GAME_QVMS`).
 
 The stock SDL2/OpenGL client `ioquake3`, its GL renderers and the OpenAL
-backend are gone from the tree. Emscripten stops at configure: the Web build
-on eacp's WebGPU host is pending.
+backend are gone from the tree.
 
 ## Sound
 
@@ -70,5 +70,33 @@ The Visual Studio generator works too (`-G "Visual Studio 18 2026"`, then
 ## macOS
 
 A local build is native-architecture only. Pass
-`-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"` for a universal build (CI does
-this by default).
+`-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"` for a universal build (the
+default when the `CI` environment variable is set).
+
+## The Web
+
+`ioquake3-eacp` runs in the browser on eacp's WebGPU host (Emscripten,
+wasm32, one thread), in Chrome/Edge and desktop Safari 26+. It is live at
+https://eyalamirmusic.github.io/QuakeEACP/, deployed by
+`.github/workflows/pages.yml` on every push to `main`. Configure with
+`emcmake` (CI uses Emscripten 7.0.0); Ninja and a host C compiler are also
+needed, since the QVM tools (`q3lcc`, `q3asm`) are built natively:
+
+```sh
+emcmake cmake -S . -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-web
+```
+
+The site is laid out in `build-web/site` (`cmake/eacp_web.cmake`): the page
+(`code/eacp/web/index.html`), its scripts and `ioquake3-eacp.js`/`.wasm`, with
+the QVMs embedded in the wasm. Every path in it is relative and it needs no
+COOP/COEP headers, so any static host can serve it. No game data is in it: the
+page fetches the Quake 3 demo from archive.org in the player's browser, or
+takes the player's own `pak*.pk3` files.
+
+The Web build has no dedicated server, no native game libraries, no
+networking, VoIP, Mumble or HTTP downloads
+(`cmake/platforms/emscripten.cmake`). Its checks (smoke, the regression gate's
+capture, scenes) are `regression/web/run.mjs`, run by hand in headless Chrome
+with Node 22 or later (usage in its header comment); CI only builds and
+deploys.
