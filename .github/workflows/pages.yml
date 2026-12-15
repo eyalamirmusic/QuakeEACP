@@ -5,10 +5,13 @@
 # The site is the build's build-web/site (cmake/eacp_web.cmake lays it out):
 # index.html, GameData.js, ioquake3-eacp.js and ioquake3-eacp.wasm, the QVMs
 # embedded in the wasm. Every path in it is relative, so it is served from
-# https://<owner>.github.io/<repo>/ as from anywhere. It is single-threaded
-# (no SharedArrayBuffer), so it needs no COOP/COEP headers, which Pages
-# cannot send. No game data is in it: the page fetches the Q3A demo from
-# archive.org in the player's browser, or takes the player's own paks.
+# https://<owner>.github.io/<repo>/ as from anywhere. It is a threads build
+# (QEACP_WEB_THREADS: the sound on an AudioWorklet, shared memory), which
+# needs the page cross-origin isolated (COOP/COEP). Pages cannot send those
+# headers, so the site's coi-serviceworker.js adds them from a service worker
+# (one reload on the first visit; BUILD.md, The Web). No game data is in it:
+# the page fetches the Q3A demo from archive.org in the player's browser, or
+# takes the player's own paks.
 
 name: Pages
 
