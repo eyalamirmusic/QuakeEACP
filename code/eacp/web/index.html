@@ -23,7 +23,15 @@
     to the game, which opens its menu;
   - keeps browser shortcuts (Ctrl/Cmd+S, Ctrl+F, Backspace, the F-keys...) away
     from the page while the game has the keyboard, and in full screen asks for
-    the keyboard lock (Chromium), so Escape and Ctrl+W reach the game too.
+    the keyboard lock (Chromium), so Escape and Ctrl+W reach the game too;
+  - on a touch screen: on-screen controls in place of the keyboard and the
+    mouse (a movement stick, drag to look, fire, jump, crouch, the weapons,
+    the scores and the menu), shown only while the game has the input (a menu
+    gets the taps: the engine puts its cursor under the finger, in_eacp.c).
+    They are on by default where the primary pointer is coarse (a phone, a
+    tablet); the Touch controls button turns them on or off, and that choice
+    is kept in this browser over the guess. The page does not scroll or zoom
+    while the game runs on a touch screen.
 
   Query parameters: choose=1 shows the choice again; clear=1 deletes every
   thing this page keeps in the browser; arg=<word> (repeated) adds engine
@@ -64,13 +72,65 @@
            padding: 10px 16px; border-radius: 6px; background: rgba(140, 40, 20, 0.92); color: #fff;
            max-width: 80%; }
   #toast.info { background: rgba(40, 40, 40, 0.92); }
+  #toolbar button[aria-pressed="true"] { border-color: #c8641e; }
+
+  /* while the game runs on a touch screen: no scrolling, zooming or selecting */
+  html.touchplay, html.touchplay body { overflow: hidden; overscroll-behavior: none; touch-action: none;
+                                        -webkit-user-select: none; user-select: none;
+                                        -webkit-touch-callout: none; }
+
+  /* the on-screen controls: under the overlay and the toolbar, over the canvas */
+  #touch { position: fixed; inset: 0; z-index: 1; touch-action: none; -webkit-user-select: none;
+           user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+           --inset-l: env(safe-area-inset-left, 0px); --inset-r: env(safe-area-inset-right, 0px);
+           --inset-b: env(safe-area-inset-bottom, 0px); --inset-t: env(safe-area-inset-top, 0px); }
+  #touch .zone { position: absolute; top: 0; bottom: 0; }
+  #touchMove { left: 0; width: 45%; }
+  #touchLook { right: 0; width: 55%; }
+  #touch .stick { position: absolute; width: 130px; height: 130px; margin: -65px 0 0 -65px;
+                  border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.35);
+                  background: rgba(255, 255, 255, 0.08); pointer-events: none;
+                  left: calc(var(--inset-l) + 100px); top: calc(100% - var(--inset-b) - 100px); }
+  #touch .stick.idle { opacity: 0.45; }
+  #touch .knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
+                 border-radius: 50%; background: rgba(255, 255, 255, 0.35); }
+  #touch .tbutton { position: absolute; display: flex; align-items: center; justify-content: center;
+                    padding: 0; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.4);
+                    background: rgba(30, 30, 30, 0.45); color: rgba(255, 255, 255, 0.9);
+                    font-size: 14px; font-weight: 600; text-align: center; cursor: default;
+                    touch-action: none; }
+  #touch .tbutton:hover { background: rgba(30, 30, 30, 0.45); }
+  #touch .tbutton.held { background: rgba(200, 100, 30, 0.6); border-color: #c8641e; }
+  #touch .tbutton.small { border-radius: 8px; width: 64px; height: 40px; font-size: 13px; }
+  #tFire   { width: 96px; height: 96px; right: calc(var(--inset-r) + 24px); bottom: calc(var(--inset-b) + 32px); }
+  #tJump   { width: 70px; height: 70px; right: calc(var(--inset-r) + 37px); bottom: calc(var(--inset-b) + 146px); }
+  #tCrouch { width: 70px; height: 70px; right: calc(var(--inset-r) + 136px); bottom: calc(var(--inset-b) + 28px); }
+  #tNext   { right: calc(var(--inset-r) + 24px); top: calc(var(--inset-t) + 60px); }
+  #tPrev   { right: calc(var(--inset-r) + 98px); top: calc(var(--inset-t) + 60px); }
+  #tMenu   { left: calc(var(--inset-l) + 12px); top: calc(var(--inset-t) + 12px); }
+  #tScores { left: calc(var(--inset-l) + 86px); top: calc(var(--inset-t) + 12px); }
 </style>
 </head>
 <body>
 <canvas id="canvas" tabindex="0" aria-label="ioquake3"></canvas>
 
+<!-- data-action: QEACP_TOUCH_* in code/eacp/eacp_bridge.h -->
+<div id="touch" class="hidden" aria-hidden="true">
+  <div id="touchMove" class="zone"></div>
+  <div id="touchLook" class="zone"></div>
+  <div id="stick" class="stick idle"><div id="knob" class="knob"></div></div>
+  <button class="tbutton" id="tFire" data-action="4" data-look="1">Fire</button>
+  <button class="tbutton" id="tJump" data-action="5">Jump</button>
+  <button class="tbutton" id="tCrouch" data-action="6">Crouch</button>
+  <button class="tbutton small" id="tPrev" data-action="8">Prev</button>
+  <button class="tbutton small" id="tNext" data-action="7">Next</button>
+  <button class="tbutton small" id="tMenu" data-action="9" data-tap="1">Menu</button>
+  <button class="tbutton small" id="tScores" data-action="10">Scores</button>
+</div>
+
 <div id="toolbar" class="hidden">
   <button id="fullscreen" title="Full screen">Full screen</button>
+  <button id="touchToggle" class="hidden" title="On-screen touch controls" aria-pressed="false">Touch controls</button>
   <button id="switch" title="Play the demo or your own Quake III Arena">Game data</button>
 </div>
 
@@ -150,12 +210,15 @@
             fill.style.width = Math.max(0, Math.min(1, fraction)) * 100 + '%';
     };
 
+    let updateTouch = () => {}; // the touch controls' (below)
+
     const stop = (text, sub = '') => {
         show(text, sub);
         play.classList.add('hidden');
         overlay.classList.remove('clickable');
         stopped = true;
         if (document.pointerLockElement) document.exitPointerLock();
+        updateTouch();
     };
 
     let toastTimer = 0;
@@ -169,9 +232,14 @@
 
     const params = new URLSearchParams(location.search);
 
+    // The player's choice of on-screen touch controls, '1' or '0' (none: the
+    // device decides; see the touch controls below)
+    const touchKey = 'ioquake3.touchControls';
+
     // ---- ?clear=1: everything this page keeps, then a fresh start ----------
     if (params.has('clear')) {
         show('Deleting what this page keeps in the browser');
+        try { localStorage.removeItem(touchKey); } catch (e) {}
         data.clearAll().finally(() => {
             const url = new URL(location.href);
             url.searchParams.delete('clear');
@@ -236,7 +304,12 @@
             return undefined;
         }
     };
+    // A finger never locks the pointer: on a touch screen there is no pointer
+    // to lock, and the menus take the finger's position instead (in_eacp.c).
+    let lastPointerType = 'mouse';
+    document.addEventListener('pointerdown', event => { lastPointerType = event.pointerType; }, true);
     const takeLock = () => {
+        if (lastPointerType === 'touch') return;
         if (wantsLock && !document.pointerLockElement && started && !stopped) {
             try {
                 const result = requestLock.call(canvas);
@@ -299,6 +372,207 @@
         else keyboard.unlock();
     });
 
+    // ---- the touch controls -------------------------------------------------
+    // In place of the keyboard and the mouse on a phone or a tablet: a stick
+    // that appears under a finger on the left (forward, back and the strafes),
+    // a drag anywhere on the right to look, and buttons. Each goes to the
+    // engine as the command a bound key runs (qeacp_web_touch_button, Web.cpp;
+    // QEACP_TOUCH_* in eacp_bridge.h) or as a turn of the view
+    // (qeacp_web_touch_look, CSS pixels). They show only while the game has
+    // the input (Module.qeacpGameplayInputChanged): a menu, the console or a
+    // chat line gets the taps on the canvas, where the engine puts the menu's
+    // cursor under the finger.
+    //
+    // On by default where the primary pointer is coarse; the Touch controls
+    // button, shown where there is a touch screen at all, turns them on or off
+    // and the choice is kept (touchKey) over that guess.
+    const ACTION = { FORWARD: 0, BACK: 1, MOVELEFT: 2, MOVERIGHT: 3 };
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    const hasTouch = coarse || navigator.maxTouchPoints > 0 || matchMedia('(any-pointer: coarse)').matches;
+    const storedTouch = (() => { try { return localStorage.getItem(touchKey); } catch (e) { return null; } })();
+    let touchWanted = storedTouch === null ? coarse : storedTouch === '1';
+    let gameplayInput = false;
+
+    const touchLayer = $('touch');
+    const touchToggle = $('touchToggle');
+    const stick = $('stick');
+    const knob = $('knob');
+
+    const engineCall = (name, ...args) => {
+        const fn = globalThis.Module && globalThis.Module['_qeacp_web_touch_' + name];
+        if (typeof fn === 'function') {
+            try { fn(...args); } catch (e) { console.error('touch controls: ' + e); }
+        }
+    };
+
+    const held = new Set(); // actions down
+    const setAction = (action, down) => {
+        if (down === held.has(action)) return;
+        if (down) held.add(action);
+        else held.delete(action);
+        engineCall('button', action, down ? 1 : 0);
+    };
+
+    // pointerId -> what the finger is doing: {kind: 'stick'|'look'|'button', ...}
+    const fingers = new Map();
+    const STICK_RADIUS = 55;
+    const STICK_DEAD = 0.35;
+
+    const resetStick = () => {
+        stick.classList.add('idle');
+        stick.style.left = stick.style.top = '';
+        knob.style.transform = '';
+    };
+
+    const moveStick = finger => {
+        let dx = finger.x - finger.originX;
+        let dy = finger.y - finger.originY;
+        const length = Math.hypot(dx, dy);
+        if (length > STICK_RADIUS) {
+            dx *= STICK_RADIUS / length;
+            dy *= STICK_RADIUS / length;
+        }
+        knob.style.transform = `translate(${dx}px, ${dy}px)`;
+        const nx = dx / STICK_RADIUS;
+        const ny = dy / STICK_RADIUS;
+        setAction(ACTION.FORWARD, ny < -STICK_DEAD);
+        setAction(ACTION.BACK, ny > STICK_DEAD);
+        setAction(ACTION.MOVELEFT, nx < -STICK_DEAD);
+        setAction(ACTION.MOVERIGHT, nx > STICK_DEAD);
+    };
+
+    const releaseAll = () => {
+        for (const [pointerId, finger] of fingers)
+            if (finger.element) finger.element.classList.remove('held');
+        fingers.clear();
+        for (const action of [...held]) setAction(action, false);
+        resetStick();
+    };
+
+    const capture = (element, event) => {
+        try { element.setPointerCapture(event.pointerId); } catch (e) {}
+    };
+
+    $('touchMove').addEventListener('pointerdown', event => {
+        event.preventDefault();
+        if ([...fingers.values()].some(f => f.kind === 'stick')) return;
+        capture(event.currentTarget, event);
+        const finger = {kind: 'stick', originX: event.clientX, originY: event.clientY,
+                        x: event.clientX, y: event.clientY};
+        fingers.set(event.pointerId, finger);
+        stick.classList.remove('idle');
+        stick.style.left = event.clientX + 'px';
+        stick.style.top = event.clientY + 'px';
+        moveStick(finger);
+    });
+
+    $('touchLook').addEventListener('pointerdown', event => {
+        event.preventDefault();
+        capture(event.currentTarget, event);
+        fingers.set(event.pointerId, {kind: 'look', x: event.clientX, y: event.clientY});
+    });
+
+    for (const button of touchLayer.querySelectorAll('.tbutton')) {
+        const action = Number(button.dataset.action);
+        button.addEventListener('pointerdown', event => {
+            event.preventDefault();
+            if (button.dataset.tap) {
+                // the menu: a press and a release at once (the menu it opens
+                // hides these controls)
+                engineCall('button', action, 1);
+                engineCall('button', action, 0);
+                return;
+            }
+            capture(button, event);
+            fingers.set(event.pointerId, {kind: 'button', element: button, action,
+                                          look: !!button.dataset.look, x: event.clientX, y: event.clientY});
+            button.classList.add('held');
+            setAction(action, true);
+        });
+    }
+
+    touchLayer.addEventListener('pointermove', event => {
+        const finger = fingers.get(event.pointerId);
+        if (!finger) return;
+        event.preventDefault();
+        const dx = event.clientX - finger.x;
+        const dy = event.clientY - finger.y;
+        finger.x = event.clientX;
+        finger.y = event.clientY;
+        if (finger.kind === 'stick') moveStick(finger);
+        else if (finger.kind === 'look' || finger.look) {
+            // a finger on Fire aims as it shoots
+            if (dx || dy) engineCall('look', dx, dy);
+        }
+    });
+
+    const endFinger = event => {
+        const finger = fingers.get(event.pointerId);
+        if (!finger) return;
+        fingers.delete(event.pointerId);
+        if (finger.kind === 'stick') {
+            for (const action of [ACTION.FORWARD, ACTION.BACK, ACTION.MOVELEFT, ACTION.MOVERIGHT])
+                setAction(action, false);
+            resetStick();
+        } else if (finger.kind === 'button') {
+            finger.element.classList.remove('held');
+            // another finger may still hold the same button
+            if (![...fingers.values()].some(f => f.kind === 'button' && f.action === finger.action))
+                setAction(finger.action, false);
+        }
+    };
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
+        touchLayer.addEventListener(type, endFinger);
+
+    // no long-press menu, text selection, double-tap zoom or synthesized clicks
+    for (const type of ['touchstart', 'touchmove', 'touchend'])
+        touchLayer.addEventListener(type, event => event.preventDefault(), {passive: false});
+    touchLayer.addEventListener('contextmenu', event => event.preventDefault());
+
+    // While the game runs on a touch screen the page holds still: no pinch
+    // zoom (Safari's gesture events), no double-tap zoom, no scrolling or
+    // pull-to-refresh, whether the controls are on or not.
+    let touchPlay = false;
+    const holdPageStill = () => {
+        if (touchPlay || !hasTouch) return;
+        touchPlay = true;
+        document.documentElement.classList.add('touchplay');
+        const viewport = document.querySelector('meta[name="viewport"]');
+        if (viewport)
+            viewport.content = 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, ' +
+                               'viewport-fit=cover';
+        const still = event => { if (started && !stopped) event.preventDefault(); };
+        for (const type of ['gesturestart', 'gesturechange', 'gestureend', 'dblclick'])
+            document.addEventListener(type, still, {passive: false});
+        document.addEventListener('touchmove', event => {
+            if (started && !stopped && event.cancelable) event.preventDefault();
+        }, {passive: false});
+    };
+
+    updateTouch = () => {
+        const visible = touchWanted && started && !stopped && gameplayInput;
+        if (!visible) releaseAll();
+        touchLayer.classList.toggle('hidden', !visible);
+        touchToggle.classList.toggle('hidden', !(hasTouch || storedTouch !== null));
+        touchToggle.textContent = 'Touch controls: ' + (touchWanted ? 'on' : 'off');
+        touchToggle.setAttribute('aria-pressed', touchWanted ? 'true' : 'false');
+    };
+
+    touchToggle.addEventListener('click', () => {
+        touchWanted = !touchWanted;
+        try { localStorage.setItem(touchKey, touchWanted ? '1' : '0'); } catch (e) {}
+        updateTouch();
+        canvas.focus();
+    });
+
+    // a finger leaving the page (a call, the app switcher) lets go of all
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') releaseAll();
+    });
+    window.addEventListener('blur', releaseAll);
+
+    updateTouch();
+
     // ---- the click to play ---------------------------------------------------
     const begin = () => {
         if (stopped || !engineReady) return;
@@ -310,6 +584,8 @@
         resumeAudio();
         canvas.focus();
         takeLock();
+        holdPageStill();
+        updateTouch();
     };
     overlay.addEventListener('click', event => {
         if (overlay.classList.contains('clickable')) begin();
@@ -347,7 +623,14 @@
         }
         if (kind === 'ready') {
             engineReady = true;
-            if (!started) {
+            if (!started && coarse) {
+                play.textContent = 'Tap to play';
+                show('Ready', 'Tap to play: the sound starts with it. In a menu, tap what you want; in ' +
+                     'the game, the on-screen controls move, look and shoot (Touch controls turns them ' +
+                     'on or off), and Menu opens the game\'s menu.');
+                play.classList.remove('hidden');
+                overlay.classList.add('clickable');
+            } else if (!started) {
                 show('Ready', 'Click to play: the sound and the mouse start with it. Escape opens the ' +
                      'game\'s menu (and frees the mouse); a click takes the mouse back.');
                 play.classList.remove('hidden');
@@ -389,6 +672,10 @@
             qeacpPointerWantedChanged: wanted => {
                 wantsLock = wanted;
                 if (!wanted && document.pointerLockElement) document.exitPointerLock();
+            },
+            qeacpGameplayInputChanged: gameplay => {
+                gameplayInput = gameplay;
+                updateTouch();
             },
             // waited for by Storage.js before main()
             qeacpGameData: Promise.resolve(kind === 'full' ? {kind, files: fullFiles} : {kind}),

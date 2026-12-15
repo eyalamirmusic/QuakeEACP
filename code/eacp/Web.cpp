@@ -44,6 +44,15 @@ EM_JS(void, qeacp_web_set_pointer_wanted, (int wanted), {
         Module['qeacpPointerWantedChanged'](!!wanted);
 });
 
+// Module.qeacpGameplayInputChanged(gameplay), which the page (index.html)
+// sets to show its on-screen touch controls only while the game has the input.
+EM_JS(void, qeacp_web_set_gameplay_input, (int gameplay), {
+    Module['qeacpGameplayInput'] = !!gameplay;
+
+    if (typeof Module['qeacpGameplayInputChanged'] === 'function')
+        Module['qeacpGameplayInputChanged'](!!gameplay);
+});
+
 // Sys_FadeOutSoundWhileBlocked in dhewm3's sys/web/web_main.cpp, on the
 // same miniaudio (MakeASound's device layer): the sound reaches the page
 // through miniaudio's ScriptProcessorNode, whose callback runs on the page's
@@ -173,7 +182,25 @@ void setPointerWanted(bool wanted)
 {
     qeacp_web_set_pointer_wanted(wanted ? 1 : 0);
 }
+
+void setGameplayInput(bool gameplay)
+{
+    qeacp_web_set_gameplay_input(gameplay ? 1 : 0);
+}
 } // namespace QEACP::Web
+
+// The page's on-screen touch controls (index.html), called from its pointer
+// handlers on the main thread between frames, as eacp's own input is.
+// action is a QEACP_TOUCH_* (eacp_bridge.h); dx, dy are CSS pixels.
+extern "C" EMSCRIPTEN_KEEPALIVE void qeacp_web_touch_button(int action, int down)
+{
+    QEACP_TouchButton(action, down);
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void qeacp_web_touch_look(double dx, double dy)
+{
+    QEACP_TouchLook(static_cast<float>(dx), static_cast<float>(dy));
+}
 
 extern "C" void QEACP_Host_FadeOutSoundWhileBlocked(void)
 {

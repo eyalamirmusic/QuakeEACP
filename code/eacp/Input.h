@@ -26,6 +26,10 @@ void keyEvent(const eacp::Graphics::KeyEvent& event, bool down);
 void mouseButton(const eacp::Graphics::MouseEvent& event, bool down);
 void mouseMotion(const eacp::Graphics::MouseEvent& event);
 void mouseWheel(const eacp::Graphics::MouseEvent& event);
+
+// A finger eacp hands over as the left button (event.fromTouch): Down,
+// Dragged or Up, at event.pos in a view width x height points.
+void touchAsMouse(const eacp::Graphics::MouseEvent& event, float width, float height);
 void setFocus(bool focused);
 
 // macOS's view callbacks report Shift, Ctrl, Alt and Command only as modifier

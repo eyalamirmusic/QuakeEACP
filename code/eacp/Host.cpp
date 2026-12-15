@@ -203,6 +203,16 @@ extern "C" void QEACP_Host_FadeOutSoundWhileBlocked(void)
 }
 #endif
 
+extern "C" void QEACP_Host_SetGameplayInput(int gameplay)
+{
+#ifdef __EMSCRIPTEN__
+    // The page shows its on-screen controls only while the game has the input
+    Web::setGameplayInput(gameplay != 0);
+#else
+    (void) gameplay;
+#endif
+}
+
 extern "C" void QEACP_Host_GetGamepad(qeacpGamepad_t* pad)
 {
     // pollGameInput's copy, taken this frame before the engine's

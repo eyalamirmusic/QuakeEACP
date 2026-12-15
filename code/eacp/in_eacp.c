@@ -327,6 +327,156 @@ void QEACP_MouseMotion( int dx, int dy )
 
 /*
 ===============
+Touch: a finger on the view, and the page's on-screen controls
+
+A touch screen reports where a finger is, never how far a device moved, and
+the menus (q3_ui, ui) keep a cursor of their own that only moves by deltas
+(UI_MOUSE_EVENT). So a finger in a menu puts that cursor where the finger is:
+one delta far past the top left corner, where the menu clamps it, then one
+to the finger. The clamp is the menus' own: x in [-bias, 640 + bias] and y in
+[0, 480] of their virtual screen, scaled by the height (and centred) on a
+screen wider than 4:3, stretched to it otherwise.
+===============
+*/
+static cvar_t *in_touchLook = NULL;
+static qboolean touchClicking = qfalse;
+static float touchLookRemainderX = 0.0f;
+static float touchLookRemainderY = 0.0f;
+
+static void IN_MoveMenuCursor( float x, float y )
+{
+	float width = cls.glconfig.vidWidth;
+	float height = cls.glconfig.vidHeight;
+	float xscale, yscale, bias = 0.0f;
+	int biasVirtual;
+
+	if( width <= 0 || height <= 0 )
+		return;
+
+	xscale = width / 640.0f;
+	yscale = height / 480.0f;
+
+	if( width * 480 > height * 640 )
+	{
+		bias = 0.5f * ( width - height * ( 640.0f / 480.0f ) );
+		xscale = yscale;
+	}
+
+	// as the menus convert it
+	biasVirtual = (int)( bias / xscale );
+
+	// Com_QueueEvent adds a mouse movement to one queued right before it, so
+	// an empty console line (Z_Malloc'd: the event loop frees it) keeps the
+	// two apart and the menu clamps the first before the second arrives
+	Com_QueueEvent( 0, SE_MOUSE, -100000, -100000, 0, NULL );
+	Com_QueueEvent( 0, SE_CONSOLE, 0, 0, 1, Z_Malloc( 1 ) );
+	Com_QueueEvent( 0, SE_MOUSE,
+		(int)( ( x * width - bias ) / xscale ) + biasVirtual,
+		(int)( y * height / yscale ), 0, NULL );
+}
+
+void QEACP_TouchLook( float dx, float dy )
+{
+	float scale;
+	int x, y;
+
+	if( !inputActive )
+		return;
+
+	if( Key_GetCatcher( ) & ( KEYCATCH_UI | KEYCATCH_CONSOLE ) )
+	{
+		touchLookRemainderX = touchLookRemainderY = 0.0f;
+		return;
+	}
+
+	scale = in_touchLook ? in_touchLook->value : 2.5f;
+	touchLookRemainderX += dx * scale;
+	touchLookRemainderY += dy * scale;
+
+	x = (int)touchLookRemainderX;
+	y = (int)touchLookRemainderY;
+	touchLookRemainderX -= x;
+	touchLookRemainderY -= y;
+
+	if( x || y )
+		Com_QueueEvent( 0, SE_MOUSE, x, y, 0, NULL );
+}
+
+void QEACP_TouchPointer( int phase, float x, float y, float dx, float dy )
+{
+	qboolean menu;
+
+	if( !inputActive )
+		return;
+
+	menu = ( Key_GetCatcher( ) & KEYCATCH_UI ) ? qtrue : qfalse;
+
+	switch( phase )
+	{
+		case QEACP_TOUCH_DOWN:
+			// a cinematic takes any key as Escape (CL_KeyDownEvent): a tap
+			// skips it, as a click does
+			if( !menu && clc.state != CA_CINEMATIC )
+				break;
+			if( menu )
+				IN_MoveMenuCursor( x, y );
+			QEACP_KeyEvent( K_MOUSE1, 1, 0 );
+			touchClicking = qtrue;
+			break;
+
+		case QEACP_TOUCH_MOVE:
+			if( menu )
+				IN_MoveMenuCursor( x, y );
+			else
+				QEACP_TouchLook( dx, dy );
+			break;
+
+		case QEACP_TOUCH_UP:
+			// The press this finger made, in a menu or in whatever the tap
+			// opened; nothing for a finger that only looked
+			if( touchClicking )
+				QEACP_KeyEvent( K_MOUSE1, 0, 0 );
+			touchClicking = qfalse;
+			break;
+	}
+}
+
+// Key numbers no real key has, for kbutton_t to tell the controls apart
+// from each other and from the keyboard (IN_KeyDown takes any number).
+#define TOUCH_KEY_BASE 1000
+
+void QEACP_TouchButton( int action, int down )
+{
+	static const char *const commands[ QEACP_TOUCH_ACTION_COUNT ] = {
+		"+forward", "+back", "+moveleft", "+moveright",
+		"+attack", "+moveup", "+movedown",
+		"weapnext", "weapprev", NULL, "+scores"
+	};
+	const char *command;
+
+	if( !inputActive || action < 0 || action >= QEACP_TOUCH_ACTION_COUNT )
+		return;
+
+	if( action == QEACP_TOUCH_ESCAPE )
+	{
+		QEACP_KeyEvent( K_ESCAPE, down, 0 );
+		return;
+	}
+
+	command = commands[ action ];
+
+	if( command[ 0 ] == '+' )
+	{
+		// as CL_KeyDownEvent / CL_KeyUpEvent run a bound +command
+		Cbuf_AddText( va( "%c%s %i %i\n", down ? '+' : '-', command + 1,
+			TOUCH_KEY_BASE + action, Sys_Milliseconds( ) ) );
+	}
+	else if( down )
+		Cbuf_AddText( va( "%s\n", command ) );
+}
+
+/*
+===============
 QEACP_FocusChanged
 ===============
 */
@@ -700,6 +850,20 @@ void IN_Frame( void )
 	else
 		IN_ActivateMouse( cls.glconfig.isFullscreen );
 
+	// The page's on-screen controls are for the game alone: a menu, the
+	// console or chat gets the taps (and the keyboard) instead.
+	{
+		static int gameplayInput = -1;
+		int gameplay = clc.state == CA_ACTIVE &&
+			!( Key_GetCatcher( ) & ( KEYCATCH_UI | KEYCATCH_CONSOLE | KEYCATCH_MESSAGE ) );
+
+		if( gameplay != gameplayInput )
+		{
+			gameplayInput = gameplay;
+			QEACP_Host_SetGameplayInput( gameplay );
+		}
+	}
+
 	// The window was resized (the user, or full screen): the renderer reads its
 	// size from the window at registration, so restart it once the size has
 	// settled, as sdl_input.c does after SDL_WINDOWEVENT_RESIZED.
@@ -754,6 +918,8 @@ void IN_Init( void *windowData )
 	// mouse variables
 	in_mouse = Cvar_Get( "in_mouse", "1", CVAR_ARCHIVE );
 	in_nograb = Cvar_Get( "in_nograb", "0", CVAR_ARCHIVE );
+	in_touchLook = Cvar_Get( "in_touchLook", "2.5", CVAR_ARCHIVE );
+	touchClicking = qfalse;
 
 	in_joystick = Cvar_Get( "in_joystick", "0", CVAR_ARCHIVE|CVAR_LATCH );
 	in_joystickThreshold = Cvar_Get( "joy_threshold", "0.15", CVAR_ARCHIVE );

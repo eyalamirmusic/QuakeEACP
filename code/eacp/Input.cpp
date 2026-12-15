@@ -275,6 +275,24 @@ void mouseMotion(const MouseEvent& event)
     QEACP_MouseMotion(dx, dy);
 }
 
+void touchAsMouse(const MouseEvent& event, float width, float height)
+{
+    // eacp's first finger, handed over as the left button: positions only,
+    // rawDelta stays zero (a touch screen has no device movement). The engine
+    // puts the menu's cursor under the finger (in_eacp.c).
+    auto phase = QEACP_TOUCH_MOVE;
+
+    if (event.type == MouseEventType::Down)
+        phase = QEACP_TOUCH_DOWN;
+    else if (event.type == MouseEventType::Up)
+        phase = QEACP_TOUCH_UP;
+
+    const auto x = width > 0.f ? event.pos.x / width : 0.f;
+    const auto y = height > 0.f ? event.pos.y / height : 0.f;
+
+    QEACP_TouchPointer(phase, x, y, event.delta.x, event.delta.y);
+}
+
 void mouseWheel(const MouseEvent& event)
 {
     // Lines for a notched wheel; points for a trackpad, which are scaled to

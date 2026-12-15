@@ -153,14 +153,22 @@ void View::keyUp(const Graphics::KeyEvent& event)
     Input::keyEvent(event, false);
 }
 
+// A finger (event.fromTouch) has a position and no device movement: it goes
+// to Input::touchAsMouse, which places the menu's cursor under it.
 void View::mouseDown(const Graphics::MouseEvent& event)
 {
-    Input::mouseButton(event, true);
+    if (event.fromTouch)
+        touchAsMouse(event);
+    else
+        Input::mouseButton(event, true);
 }
 
 void View::mouseUp(const Graphics::MouseEvent& event)
 {
-    Input::mouseButton(event, false);
+    if (event.fromTouch)
+        touchAsMouse(event);
+    else
+        Input::mouseButton(event, false);
 }
 
 void View::mouseMoved(const Graphics::MouseEvent& event)
@@ -170,7 +178,16 @@ void View::mouseMoved(const Graphics::MouseEvent& event)
 
 void View::mouseDragged(const Graphics::MouseEvent& event)
 {
-    Input::mouseMotion(event);
+    if (event.fromTouch)
+        touchAsMouse(event);
+    else
+        Input::mouseMotion(event);
+}
+
+void View::touchAsMouse(const Graphics::MouseEvent& event)
+{
+    const auto bounds = getLocalBounds();
+    Input::touchAsMouse(event, bounds.w, bounds.h);
 }
 
 void View::mouseWheel(const Graphics::MouseEvent& event)

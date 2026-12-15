@@ -50,6 +50,7 @@ struct View final : GPU::GPUView
 private:
     void startEngine();
     void quitIfEngineHas();
+    void touchAsMouse(const Graphics::MouseEvent& event);
 
     bool engineStarted = false;
     bool quitting = false;

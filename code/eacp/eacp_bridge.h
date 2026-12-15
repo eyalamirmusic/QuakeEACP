@@ -86,6 +86,33 @@ void QEACP_MouseMotion( int dx, int dy );
 /* Focus gained or lost: com_unfocused, and every held key released on loss. */
 void QEACP_FocusChanged( int focused );
 
+/* A finger on the game's view, which eacp hands over as the left button with
+   no device movement (a touch screen has no relative motion to report). x, y
+   are where the finger is, as a fraction (0..1) of the view; dx, dy how far it
+   moved since the last call, in points. In a menu (KEYCATCH_UI) the menu's
+   cursor is put under the finger and the finger is mouse 1, so a tap selects
+   what it lands on; elsewhere a drag turns the view (QEACP_TouchLook). */
+enum {
+	QEACP_TOUCH_DOWN, QEACP_TOUCH_MOVE, QEACP_TOUCH_UP
+};
+void QEACP_TouchPointer( int phase, float x, float y, float dx, float dy );
+
+/* A turn of the view by a finger's drag, in points (in_touchLook counts per
+   point, then the usual sensitivity). Dropped in the menus and the console. */
+void QEACP_TouchLook( float dx, float dy );
+
+/* The page's on-screen controls (code/eacp/web/index.html): one of the
+   actions below pressed or released. The movement and the buttons run their
+   commands as a bound key would ("+forward <key> <time>"), with a key number
+   of their own, so they never fight the keyboard's; Escape is the Escape key. */
+enum {
+	QEACP_TOUCH_FORWARD, QEACP_TOUCH_BACK, QEACP_TOUCH_MOVELEFT, QEACP_TOUCH_MOVERIGHT,
+	QEACP_TOUCH_ATTACK, QEACP_TOUCH_JUMP, QEACP_TOUCH_CROUCH,
+	QEACP_TOUCH_WEAPNEXT, QEACP_TOUCH_WEAPPREV, QEACP_TOUCH_ESCAPE, QEACP_TOUCH_SCORES,
+	QEACP_TOUCH_ACTION_COUNT
+};
+void QEACP_TouchButton( int action, int down );
+
 /* The first gamepad's state, polled once a frame by IN_Frame through
    QEACP_Host_GetGamepad. Axes are SDL GameController's: sticks -32768..32767
    with y down, triggers 0..32767. Buttons are a bitmask in eacp GamepadButton
@@ -158,6 +185,12 @@ void QEACP_Host_SetMouseLocked( int locked );
    the browser would otherwise loop the last block it was given (code/eacp/
    Web.cpp). Nothing on the desktops. */
 void QEACP_Host_FadeOutSoundWhileBlocked( void );
+
+/* Whether the game itself has the input (in a level, no menu, console or
+   chat), called by IN_Frame when it changes: the page shows its on-screen
+   controls only then, so a menu's taps reach the menu (code/eacp/Web.cpp).
+   Nothing on the desktops. */
+void QEACP_Host_SetGameplayInput( int gameplay );
 
 /* Fills *pad from the first connected gamepad; connected = 0 if there is none. */
 void QEACP_Host_GetGamepad( qeacpGamepad_t *pad );

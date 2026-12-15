@@ -37,4 +37,11 @@ void reportGameData(const std::string& kind,
 // go. A page can lock the pointer only inside a user gesture, so the page
 // takes the next click on the canvas when this cannot lock it at once.
 void setPointerWanted(bool wanted);
+
+// The game itself has the input (in a level, no menu, console or chat), or
+// no longer has it (in_eacp.c's IN_Frame): Module.qeacpGameplayInputChanged,
+// which the page uses to show its on-screen touch controls only in play. The
+// controls come back in through qeacp_web_touch_button and
+// qeacp_web_touch_look (Web.cpp), exported to the page.
+void setGameplayInput(bool gameplay);
 } // namespace QEACP::Web
