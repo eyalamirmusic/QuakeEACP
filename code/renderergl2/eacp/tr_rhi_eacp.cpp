@@ -779,21 +779,12 @@ void endPass()
     }
 }
 
-void clearQuad(bool color, bool depth, const float rgba[4], float depthValue);
-
-// D3D12 (eacp's one backend on Windows): eacp makes a target texture with no
-// optimised clear value (no D3D12_CLEAR_VALUE), so every ClearRenderTargetView
-// on one is the debug layer's warning #820,
-// CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE. A pass's colour clear is drawn
-// there instead, as a quad over the whole target; its depth plane, made with a
-// clear value of 1, still clears as the pass begins. Metal and Vulkan keep the
-// load action, which on a tiler is cheaper than any draw.
-#ifdef _WIN32
-constexpr bool colorClearsAsDraws = true;
-#else
-constexpr bool colorClearsAsDraws = false;
-#endif
-
+// Colour and depth clear as the pass's load action on every backend. On D3D12
+// a target texture is made with TextureDescriptor::clearColor (opaque black)
+// and clearDepth (1) as its optimised clear value, which is what every clear
+// here asks for but r_clear's debug pink and RB_Hyperspace's flashing grey, so
+// the debug layer has no #820 (CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE) to
+// report on an ordinary run.
 bool beginPass(bool clearColor, const float* color, bool clearDepth)
 {
     if (backend.pass)
@@ -823,11 +814,6 @@ bool beginPass(bool clearColor, const float* color, bool clearDepth)
 
     if (clearColor && color)
         descriptor.clearColor = Graphics::Color {color[0], color[1], color[2], color[3]};
-
-    const bool drawColorClear = colorClearsAsDraws && descriptor.clear;
-
-    if (drawColorClear)
-        descriptor.clear = false;
 
     descriptor.clearDepth = 1.f;
     descriptor.depthAction =
@@ -866,18 +852,6 @@ bool beginPass(bool clearColor, const float* color, bool clearDepth)
     }
 
     *target.depthValid = true;
-
-    if (drawColorClear)
-    {
-        // the whole target, as the load action clears it: not cut by the
-        // scissor, and before an occlusion query can count it
-        const auto& c = descriptor.clearColor;
-        const float rgba[4] = {c.r, c.g, c.b, c.a};
-
-        backend.scissorEmpty = false;
-        backend.pass->clearScissorRect();
-        clearQuad(true, false, rgba, 1.f);
-    }
 
     if (queries)
     {

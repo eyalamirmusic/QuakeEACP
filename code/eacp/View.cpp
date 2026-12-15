@@ -60,10 +60,6 @@ void View::update(Threads::FrameTime)
     if (quitting)
         return;
 
-    // what the last render's engine frame asked of the window, with no
-    // GPU::Frame open (Host::setRendering)
-    Host::applyWindowRequests();
-
     if (auto* window = getWindow())
         Input::syncModifiers(window->getModifiers());
 
@@ -93,10 +89,6 @@ void View::stepWithoutFrame()
 
 void View::render(GPU::Frame& frame)
 {
-    // The engine's window requests wait for update() from here on: the
-    // window must not resize the drawable under this frame (Host.h)
-    Host::setRendering(true);
-
 #if QEACP_RENDERER_GL2
     // renderergl2 draws into this frame for as long as the engine's frame runs
     Renderer::beginFrame(frame, sampleCount());
@@ -128,8 +120,6 @@ void View::render(GPU::Frame& frame)
 
     // An engine that quit in this frame is followed out by the next update():
     // Apps::quit from inside a render does not end the app's loop.
-
-    Host::setRendering(false);
 
     // Stamped at the end, so that a long frame (the engine's start, a map
     // load) is not taken for a stopped display link.

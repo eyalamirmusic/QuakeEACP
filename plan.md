@@ -2053,6 +2053,18 @@ hash against the 5f-int eacp captures. The fixes are remaining work step 4.
   `p5fi-mac-eacp-def`, `p5fb-vk-eacp-def` and `p5fi-eacp-def`; on linux every
   Vulkan feature profile hash-identical to its ref, Khronos validation 0
   messages on cube1, cube2, sun-msaa, msaa, combo and show (VUID-09600 gone).
+- **eacp bump (`eacp-bump`, off `int-1214`).** eacp pinned at develop
+  `639255d5`, which has the two fixes upstream: #501
+  (`TextureDescriptor::clearColor`/`clearDepth`/`clearStencil`, the D3D12
+  optimised clear value, opaque black/1/0 by default) and #502 (GPUView-Windows
+  holds a resize asked for inside an open frame until it ends). Both
+  workarounds dropped: `beginPass` clears colour by the load action on every
+  backend again (no `colorClearsAsDraws`; every clear is opaque black, the
+  default, but `r_clear`'s pink and `RB_Hyperspace`'s grey), and
+  `QEACP_Host_SetWindowSize`/`SetFullscreen` resize at once again (no
+  `Host::setRendering` latch, request queue or requested-full-screen report).
+  To verify: #820 and #904 counts on D3D12 under the debug layer, default gate
+  on all three.
 - **Open:** no CPU decoder for BC6H/BC7/signed RGTC; BC2/BC4/BC5/BC7 and DXT1
   punch-through untested by content; `exportCubemaps` with BC-block cubes
   loaded reads nothing valid; Web screenshot/video readback (refused); x86_64
