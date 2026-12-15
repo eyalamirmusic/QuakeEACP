@@ -42,7 +42,10 @@ check (December 2026)"), and the code audited against EDSL, eacp and MakeASound
 patterns (Phase 6's "EDSL/eacp/MakeASound audit"). The fixes it called for
 (remaining work step 4) are done on `fix-small`, `fix-cubemaps`, `fix-parallax`
 and `fix-d3d12-904`, merged on `fix-int` (Phase 5's "Graphics fixes (December
-2026)"); `main` is not moved yet.
+2026)"), and `main` includes `fix-int` (`main` = `origin/main` = `83deb1c4`,
+pushed). Step 4's leftovers were then worked on `fix-d3d12-820`, `web-checks`
+and `fix-dds`, merged on `int-1214` (Phase 5's "Step 4 leftovers (int-1214,
+December 2026)"); not on `main` yet.
 
 **Remaining work, in order:**
 
@@ -85,14 +88,22 @@ and `fix-d3d12-904`, merged on `fix-int` (Phase 5's "Graphics fixes (December
       standalone mode.
    7. **Pages actions off Node 20:** **done** (`fix-small`), Node 24 majors.
 
-   Left: compressed (BC) DDS cubemaps, partial mip chains, and cube faces on
-   the Web (untested); Vulkan relief mode (`r_parallaxMapping 2`) is not
-   hash-repeatable on linux's Asahi driver (implicit LODs; as upstream);
-   parallax not run on WebGPU; the eacp hazard in `GPUView-Windows.cpp`
-   (resize under an open frame), with a proposed patch: an eacp issue to
-   file; #820 `CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE` once per run on
-   D3D12; the Pages workflow's new action versions run first with the next
-   push to `main`; the CD key path with retail paks is untried.
+   Done since on `int-1214` (Phase 5's "Step 4 leftovers (int-1214, December
+   2026)"): compressed (BC) DDS cubemaps and textures, partial mip chains, cube
+   faces on the Web, parallax on WebGPU, #820
+   `CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE` on D3D12.
+
+   Left: Vulkan relief mode (`r_parallaxMapping 2`) is not hash-repeatable on
+   linux's Asahi driver (implicit LODs; as upstream); the eacp hazard in
+   `GPUView-Windows.cpp` (resize under an open frame), with a proposed patch:
+   an eacp issue to file; the Pages workflow's Node 24 actions: `main` was
+   pushed at `83deb1c4`, that first run is not checked yet; the CD key path
+   with retail paks is untried; no CPU decoder for BC6H/BC7/signed RGTC;
+   BC2/BC4/BC5/BC7 and DXT1 punch-through untested by content;
+   `exportCubemaps` with BC-block cubes loaded reads nothing valid; a real Web
+   screenshot/video (refused: no readback in the frame); x86_64 vs arm64 FP
+   differences in a universal macOS build; 12 fewer cube-face draws on the Web
+   than on Metal.
 5. **Optional refactors** (from the audit, Phase 6's "EDSL/eacp/MakeASound
    audit", with size and risk there): the `GLSL_SetUniform*` cache and
    `EacpResolveProgram`, GL enums as the seam's vocabulary, the 84-byte vertex
@@ -1971,6 +1982,84 @@ hash against the 5f-int eacp captures. The fixes are remaining work step 4.
   path with retail paks; the `parallax` scene not repeatable on `macbook`
   (its view after `setviewpos`, not the renderer).
 
+**Step 4 leftovers (int-1214, December 2026).** Three branches off `main`
+(`83deb1c4`), merged on `int-1214`; eacp stays pinned at `43de65c4`.
+
+- **D3D12 #820 (`fix-d3d12-820`, `78eed934`).** Cause: eacp makes
+  single-sample render targets with a null optimized clear value
+  (`Texture-Windows.cpp:336`; `TextureDescriptor` has no clear-value field), so
+  every load-action `ClearRenderTargetView` warns: 7 at startup, from
+  `beginPass`'s `needsClear` (6 targets). Fix: on `_WIN32`, `beginPass`'s colour
+  clears are drawn with `clearQuad` once the pass is open (scissor reset, before
+  any occlusion query); depth keeps the load action (its clear value 1
+  matches). Metal and Vulkan unchanged. Debug layer forced on (DBWIN listener;
+  the exit-time live-object report as positive control): 0 runtime messages and
+  0 #820 on default, MSAA, LDR, showcase, showcase-np, cube1, cube2, sun,
+  sun+MSAA, SSAO, SSAO+MSAA, pshadow, grey+LDR+MSAA and combo; non-MSAA all
+  800/800 identical to the `p5fi` refs, MSAA max diff 1, within the ref-vs-ref
+  spread (G57).
+- **Web checks (`web-checks`, `16cb91ed` on).** `run.mjs`: `scene` mode,
+  `--assets <dir>`, `--scene <cfg path>`, `--withhold <feature>`.
+  `qvm_tools.cmake` passes `CMAKE_INSTALL_PREFIX` (CMake 4.5.1's CMP0225 author
+  warning, now 0). On the Web `Device::supportsReadback()` is false inside the
+  animation frame, so `exportCubemaps` (black files) and, in `2de86454`,
+  `screenshot`, `screenshotJPEG`, `levelshot` and video frames (all-zero TGA,
+  black JPEG) are refused there (`RHI_SupportsReadback`/
+  `QEacpR_SupportsReadback`); the gate's capture reads the canvas and is
+  unaffected. A real Web screenshot needs readback outside the frame (JSPI or a
+  nested pump) or a canvas read in the page calling back into wasm, about 100+
+  lines: left.
+  - Parallax on WebGPU: 0 WebGPU errors, the Web repeats exactly; against
+    Metal at the same view, modes 0/1/2/2+shadows max 6/10/15/30, mean ≤ 0.001
+    (about 0.1% of pixels); the gate demo with modes 1/2, worst mean 0.005/0.006.
+  - Cube faces on the Web: the DDS cubes take 84 face uploads and are 800/800
+    identical to the Web's rendered-at-load cubes; against Metal worst mean
+    0.004. The Web makes 11122 cube-face draws to Metal's 11134 (not looked
+    into).
+  - Universal macOS (`arm64;x86_64`, `macbook`): 0 warnings; `lipo` shows the
+    exe, `ioq3ded` and the game dylibs fat. The arm64 slice's gate is 800/800
+    identical to `p5fi-mac-eacp-def`. x86_64 under Rosetta plays the demo (56
+    fps) but not bit-identically (worst mean 2.99, a player pose at frame 360;
+    the same with the JIT and the interpreter, so native engine code, likely
+    FP/FMA, unverified); x86_64 `ioq3ded` runs a map with a bot. The native
+    x86_64 game dylibs never ran (QVMs).
+- **Compressed and short-chain DDS (`fix-dds`, `e09c7d57`, `d2a94fb7`).**
+  `RHI_CompressedImageFormat` decides per compressed DDS: keep the blocks
+  (eacp BC1-7, when `Device::supportsTextureFormat`; WebGPU requests
+  `texture-compression-bc`); decode BC1-5 to RGBA8 on the CPU (no BC on the
+  device, `r_eacpBlockCompression 0` (new, latched, default 1), GL's RGB DXT1
+  with transparent texels, or a short chain on a mipmapped image, whose
+  missing levels are then made on the GPU from level 0, as
+  `glGenerateMipmap`); or refuse (BC6H/BC7/signed RGTC without BC).
+  `R_LoadDDS` keeps only the levels the data holds. Upstream bug fixed in
+  `R_CreateImage2`: an RGBA8 DDS with its own chain was rescaled for picmip
+  and its lower levels uploaded from inside level 0; picmip now drops top
+  levels. BC sRGB stays linear twins (G23); BC textures are never render
+  targets and have no depth planes. `gfxmeminfo` counters and a startup line.
+  Test: `regression/dds/run.sh` (`export|make|capture|compare|all`) with
+  `make_dds.py`. Every must-be-identical pair is identical on Vulkan, Metal
+  and D3D12; close pairs: Vulkan BC on the GPU vs CPU-decoded, cubes max 2
+  mean 0.004, textures max 3 mean 0.025; D3D12 textures max 6 mean 0.061, and
+  the short RGBA8 chain vs a box filter mean 0.066-0.073 (Vulkan 0.001: eacp's
+  D3D12 mip generation filters differently). cube-rt = cube-l0 only when the
+  l0 cubes were exported on the same backend (README). Khronos validation 0
+  messages. Web (Chrome): BC kept as blocks, and decoded with `--withhold
+  texture-compression-bc`; 0 WebGPU errors, Web vs Metal within the default
+  gate's spread (worst mean 0.004).
+- **Integration (`int-1214`).** `main` + `fix-d3d12-820`, `web-checks`,
+  `fix-dds` (`a54327f6`), then `2de86454` and `9ffa4812` (`run.mjs
+  --withhold`, README notes). 0 warnings: `macbook` (native and the Web),
+  linux (gcc), win (MSVC). Default gate 800/800 identical to
+  `p5fi-mac-eacp-def`, `p5fb-vk-eacp-def` and `p5fi-eacp-def`; on linux every
+  Vulkan feature profile hash-identical to its ref, Khronos validation 0
+  messages on cube1, cube2, sun-msaa, msaa, combo and show (VUID-09600 gone).
+- **Open:** no CPU decoder for BC6H/BC7/signed RGTC; BC2/BC4/BC5/BC7 and DXT1
+  punch-through untested by content; `exportCubemaps` with BC-block cubes
+  loaded reads nothing valid; Web screenshot/video readback (refused); x86_64
+  vs arm64 FP differences; the 12 fewer cube-face draws on the Web. Side note:
+  the showcase profile renders identically with `r_parallaxMapping` 1 and 0 on
+  the demo data, so parallax coverage rests on the `_nh` assets.
+
 ### Phase 6: removal
 
 **SDL build removed (done, branch `remove-sdl-build`).** CMake builds
@@ -2067,8 +2156,10 @@ About 103k lines deleted; the "unreferenced, delete later" list above is gone.
   (D3D12) 800/800 identical to `p5fi-eacp-def`, linux (Vulkan, headless KWin)
   800/800 to `p5fb-vk-eacp-def`, studio (Metal) 800/800 to `cleanup-baseline-def`,
   a fresh capture of `b7ce4609` on studio (`p5fi-mac-eacp-def` lives on the
-  MacBook, which was asleep). Not built: x86_64 Linux, x86_64/universal macOS,
-  CI, Emscripten configure.
+  MacBook, which was asleep). Since built at 0 warnings: universal macOS
+  (`arm64;x86_64`) and Emscripten, configure included after the CMP0225 fix
+  (Phase 5's "Step 4 leftovers (int-1214, December 2026)"). Not built: x86_64
+  Linux.
 
 **EDSL/eacp/MakeASound audit (cleanup goal 2; at `b7ce4609`).**
 
