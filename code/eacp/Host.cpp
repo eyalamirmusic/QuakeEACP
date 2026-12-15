@@ -166,6 +166,17 @@ extern "C" void QEACP_Host_SetWindowSize(int width, int height)
     if (view == nullptr || window == nullptr || width <= 0 || height <= 0)
         return;
 
+#ifdef __EMSCRIPTEN__
+    // In a page the window is the page's canvas, which index.html lays over
+    // the whole viewport: its size is the page's, not the engine's. A fixed
+    // r_mode (q3config.cfg, the game's menu) only sets the size the engine
+    // renders at, and the frame is scaled onto the canvas, as in full screen.
+    // Resizing here left eacp's view canvas at the mode's size in the top-left
+    // corner of the page (the page's CSS keeps the window canvas full size, so
+    // no layout change ever corrected it).
+    return;
+#endif
+
     // The engine counts pixels, the window points
     const auto scale = view->backingScale() > 0.f ? view->backingScale() : 1.f;
     window->setSize({(float) width / scale, (float) height / scale});
