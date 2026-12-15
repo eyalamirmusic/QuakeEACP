@@ -28,8 +28,8 @@ null renderer and `ioq3ded` build and run on Linux and macOS, which have the G10
 fallback timer. 5f-A and 5f-B were built on `phase5f-a` and `phase5f-b`, merged
 on `phase5f-int` and fast-forwarded into `main` (`main` = `phase5f-int` =
 `origin/main` at `6f3a3440`; see "Integration of 5f-A/5f-B (cross-platform)").
-eacp is pinned to `43de65c4` (`cmake/Eacp.cmake`); neither 5e nor 5f needed an
-eacp change. The SDL build is removed from CMake and CI (`remove-sdl-build`,
+eacp was pinned to `43de65c4` (`cmake/Eacp.cmake`) through 5e and 5f, neither
+of which needed an eacp change; `eacp-bump` moves it to `639255d5`. The SDL build is removed from CMake and CI (`remove-sdl-build`,
 Phase 6): only `ioquake3-eacp`, `ioq3ded` and the game modules are built. The
 Web builds and plays in Chrome on WebGPU (`web-port`, Phase 7's "As built: the
 Web"); CI is one lane, the Web build deployed to GitHub Pages
@@ -45,7 +45,10 @@ and `fix-d3d12-904`, merged on `fix-int` (Phase 5's "Graphics fixes (December
 2026)"), and `main` includes `fix-int` (`main` = `origin/main` = `83deb1c4`,
 pushed). Step 4's leftovers were then worked on `fix-d3d12-820`, `web-checks`
 and `fix-dds`, merged on `int-1214` (Phase 5's "Step 4 leftovers (int-1214,
-December 2026)"); not on `main` yet.
+December 2026)"), and eacp bumped to `639255d5` on `eacp-bump` (off
+`int-1214`), which takes eacp's own fixes for #820 and #904 and drops this
+repo's workarounds; verified on all three boxes and the Web. Neither is on
+`main` yet.
 
 **Remaining work, in order:**
 
@@ -56,7 +59,9 @@ December 2026)"); not on `main` yet.
    F10 on Windows (G19); Linux on X11 and in an unlocked KDE session (only a
    headless Wayland KWin ran); a macOS `.app` started from Finder or `open` with no
    `+set fs_basepath` (`Sys_StripAppBundle`); a real minimise or occlusion on macOS
-   (G10's fallback timer, only run with a test build).
+   (G10's fallback timer, only run with a test build); macOS real full screen
+   with `r_fullscreen 1` at start and toggled (eacp's `setFullScreen` is async
+   there, Phase 5's "Step 4 leftovers", eacp bump).
 2. **CI (the user's scope, December 2026): one lane only**,
    `.github/workflows/pages.yml`: on a push to `main` (or by hand) it builds the
    Web Release on ubuntu-latest (emsdk 7.0.0) and deploys `build-web/site` to
@@ -91,12 +96,14 @@ December 2026)"); not on `main` yet.
    Done since on `int-1214` (Phase 5's "Step 4 leftovers (int-1214, December
    2026)"): compressed (BC) DDS cubemaps and textures, partial mip chains, cube
    faces on the Web, parallax on WebGPU, #820
-   `CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE` on D3D12.
+   `CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE` on D3D12; on `eacp-bump`, the
+   #820 and #904 fixes moved into eacp (#501, #502) and the workarounds
+   dropped.
 
    Left: Vulkan relief mode (`r_parallaxMapping 2`) is not hash-repeatable on
-   linux's Asahi driver (implicit LODs; as upstream); the eacp hazard in
-   `GPUView-Windows.cpp` (resize under an open frame), with a proposed patch:
-   an eacp issue to file; the Pages workflow's Node 24 actions: `main` was
+   linux's Asahi driver (implicit LODs; as upstream); a small eacp follow-up:
+   GPUView-Windows's own drawable, snapshot and MSAA targets still have no
+   optimized clear value; the Pages workflow's Node 24 actions: `main` was
    pushed at `83deb1c4`, that first run is not checked yet; the CD key path
    with retail paks is untried; no CPU decoder for BC6H/BC7/signed RGTC;
    BC2/BC4/BC5/BC7 and DXT1 punch-through untested by content;
@@ -1983,7 +1990,8 @@ hash against the 5f-int eacp captures. The fixes are remaining work step 4.
   (its view after `setviewpos`, not the renderer).
 
 **Step 4 leftovers (int-1214, December 2026).** Three branches off `main`
-(`83deb1c4`), merged on `int-1214`; eacp stays pinned at `43de65c4`.
+(`83deb1c4`), merged on `int-1214`; eacp stays pinned at `43de65c4` there
+(bumped on `eacp-bump`, below).
 
 - **D3D12 #820 (`fix-d3d12-820`, `78eed934`).** Cause: eacp makes
   single-sample render targets with a null optimized clear value
@@ -2053,18 +2061,56 @@ hash against the 5f-int eacp captures. The fixes are remaining work step 4.
   `p5fi-mac-eacp-def`, `p5fb-vk-eacp-def` and `p5fi-eacp-def`; on linux every
   Vulkan feature profile hash-identical to its ref, Khronos validation 0
   messages on cube1, cube2, sun-msaa, msaa, combo and show (VUID-09600 gone).
-- **eacp bump (`eacp-bump`, off `int-1214`).** eacp pinned at develop
-  `639255d5`, which has the two fixes upstream: #501
-  (`TextureDescriptor::clearColor`/`clearDepth`/`clearStencil`, the D3D12
-  optimised clear value, opaque black/1/0 by default) and #502 (GPUView-Windows
-  holds a resize asked for inside an open frame until it ends). Both
-  workarounds dropped: `beginPass` clears colour by the load action on every
-  backend again (no `colorClearsAsDraws`; every clear is opaque black, the
-  default, but `r_clear`'s pink and `RB_Hyperspace`'s grey), and
-  `QEACP_Host_SetWindowSize`/`SetFullscreen` resize at once again (no
-  `Host::setRendering` latch, request queue or requested-full-screen report).
-  To verify: #820 and #904 counts on D3D12 under the debug layer, default gate
-  on all three.
+- **eacp bump (`eacp-bump`, off `int-1214`).** eacp PRs #501 (texture clear
+  values, merged as `a85d3bb0`) and #502 (GPUView-Windows holds a resize asked
+  for inside an open frame until it ends, `639255d5`) are merged into eacp
+  develop; pin `43de65c4` → `639255d5` (20 commits, mostly iOS features, UDP,
+  `showAlert` on Linux/Android/Web, the Web clipboard, plist options; no API
+  QuakeEACP uses changed). #501 is `TextureDescriptor::clearColor`/
+  `clearDepth`/`clearStencil`, the D3D12 optimized clear value (opaque
+  black/1/0 by default). Both workarounds dropped: colour clears as quads
+  (#820: `beginPass` clears by the load action on every backend again, no
+  `colorClearsAsDraws`; `clearQuad` kept for scissored clears) and the
+  window-request queue (#904: `QEACP_Host_SetWindowSize`/`SetFullscreen`
+  resize at once again, no `Host::setRendering` latch, queue or
+  requested-full-screen report). `r_clear`'s pink and `RB_Hyperspace`'s grey
+  still differ from the optimized clear value (a rare #820).
+  - win (D3D12, debug layer forced, DBWIN listener, the exit live-object
+    report as control): Release 0 warnings (full rebuild); default gate
+    800/800 to `p5fi-eacp-def`; 40 startups, 0 deaths, 0 #904 (25-37 of 70
+    before the workaround); 3 resize sessions (`r_fullscreen` toggles,
+    `r_mode` 4/-1/6/-2/3 + `vid_restart`) 0 messages; 14 profiles 0 #820 and
+    0 runtime messages, non-MSAA all 800/800 to the `p5fi` refs, MSAA within
+    G57's spread (grey+LDR+MSAA max 11; the refs differ by up to 22 between
+    themselves). A full-screen start now reports the real display size.
+  - linux (Vulkan): 0 warnings; default gate 800/800 to `p5fb-vk-eacp-def`;
+    cube1, cube2, sun-msaa, msaa, combo and show under Khronos validation 0
+    messages and 800/800 identical; resize runs under headless KWin clean.
+    Wayland applies full screen a frame or more later; `GetWindowInfo` now
+    reports the real state, so `GLimp_Init` asks for the mode's window size
+    once more; the end state is correct.
+  - `macbook` (Metal, the Web): 0 warnings native and Web; default, cube1,
+    combo, show and ldr 800/800 to the `p5fi-mac` refs, msaa/sunmsaa 800/800
+    to fresh `int-1214` captures; Info.plist fine; `r_mode` resizes correct
+    and immediate (the 1280x720 flash at startup is gone). macOS full screen
+    not verified (screen locked): eacp's macOS `setFullScreen` is async, so
+    with `r_fullscreen 1` `GLimp_Init` sees a windowed window at startup (as
+    before the #904 queue); in the hand checks (remaining work step 1). Web:
+    smoke 60 fps, 0 WebGPU errors, gate 800/800 to `int-1214`'s Web capture;
+    paste and `showAlert` not exercised.
+  - Stale pins: `EACP_GIT_TAG` (and `MAKEASOUND_GIT_TAG`) were plain cache
+    variables, so every box's build dir kept `43de65c4` after the bump.
+    `cmake/utils/pinned_git_tag.cmake` now keeps the last pin seen
+    (`<var>_DEFAULT_LAST`, INTERNAL) and follows the file's pin while the
+    cached value is still that pin (or an earlier one, for build dirs from
+    before); an explicit `-D<var>=<other>` is kept, with a message, until
+    `-U<var>`. CPM re-checks out `_deps/eacp-src` on the next configure.
+    Tested on studio (scratch build dir): `int-1214` → `eacp-bump` moves
+    `_deps/eacp-src` 43de65c4 → 639255d5 (without the fix it stays); an
+    override survives reconfigures and pin changes, `-U` returns to the pin;
+    a Release build 0 warnings.
+  - Small eacp follow-up: GPUView-Windows's own drawable, snapshot and MSAA
+    targets still have no optimized clear value.
 - **Open:** no CPU decoder for BC6H/BC7/signed RGTC; BC2/BC4/BC5/BC7 and DXT1
   punch-through untested by content; `exportCubemaps` with BC-block cubes
   loaded reads nothing valid; Web screenshot/video readback (refused); x86_64
