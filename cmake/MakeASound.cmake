@@ -25,10 +25,13 @@ include(CPM)
 
 # Pinned: develop at 34a0241d, the MakeASound every platform (the Web
 # included, on miniaudio's Web Audio backend) was built and accepted against.
-# An existing build cache keeps its old value: reconfigure with
-# -DMAKEASOUND_GIT_TAG=<this> (or a fresh build dir) to move it.
-set(MAKEASOUND_GIT_TAG "34a0241dccaa6507002433c1beba5389428d6158" CACHE STRING
-    "The MakeASound branch, tag or commit to build against")
+# A pin change here moves existing build dirs on their next configure; an
+# -DMAKEASOUND_GIT_TAG=<other> is kept until -UMAKEASOUND_GIT_TAG
+# (utils/pinned_git_tag).
+include(utils/pinned_git_tag)
+pinned_git_tag(MAKEASOUND_GIT_TAG "34a0241dccaa6507002433c1beba5389428d6158"
+    "The MakeASound branch, tag or commit to build against"
+    EARLIER develop)
 
 CPMAddPackage(
     NAME MakeASound

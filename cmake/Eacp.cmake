@@ -22,11 +22,13 @@ include(CPM)
 # clearDepth/clearStencil as D3D12's optimised clear value (#501: no #820 on a
 # pass's load-action clear) and GPUView-Windows holding a resize asked for
 # inside an open frame until the frame ends (#502: no #904 when the engine
-# resizes the window from View::render). An existing build cache keeps its old
-# value: reconfigure with -DEACP_GIT_TAG=<this> (or a fresh build dir) to move
-# it.
-set(EACP_GIT_TAG "639255d5ca5491c8e59e8182a6aa0e4bb0cac7a1" CACHE STRING
-    "The eacp branch, tag or commit to build against")
+# resizes the window from View::render).
+# A pin change here moves existing build dirs on their next configure; an
+# -DEACP_GIT_TAG=<other> is kept until -UEACP_GIT_TAG (utils/pinned_git_tag).
+include(utils/pinned_git_tag)
+pinned_git_tag(EACP_GIT_TAG "639255d5ca5491c8e59e8182a6aa0e4bb0cac7a1"
+    "The eacp branch, tag or commit to build against"
+    EARLIER develop 43de65c456081b2bb758958736de41b3b4209ac7)
 
 CPMAddPackage(
     NAME eacp
