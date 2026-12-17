@@ -44,6 +44,7 @@
 #include <eacp/Graphics/View/View.h>
 #include <eacp/Graphics/Window/Window.h>
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -111,10 +112,11 @@ private:
     void showError(const std::string& title, const std::string& message, bool offerRetry);
 
     void startDownload();
-    void downloadPak();
+    void downloadPak(int attempt);
     void downloadInstaller(size_t mirror);
     void downloadFailed(const std::string& why);
-    void onPakDownloaded(const std::string& error);
+    void onPakDownloaded(int attempt, const std::string& error);
+    void startTransferClock();
     void onInstallerDownloaded(size_t mirror, const std::string& error);
     void tick();
     void stopTicking();
@@ -129,6 +131,11 @@ private:
 
     // what the progress bar is measuring
     long long expectedBytes = 0;
+
+    // When the current transfer last received a byte (or started): a server
+    // that goes quiet is shown as such, rather than as a bar that stands still
+    long long lastBytesSeen = -1;
+    std::chrono::steady_clock::time_point lastBytesAt {};
     std::vector<std::string> failures;
     bool started = false;
     bool downloading = false;

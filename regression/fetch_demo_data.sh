@@ -22,6 +22,7 @@ inst_size=49289300
 inst_sha=64dee3f69b6e792d1da4fe0ac98fedc7eb1e37ea1027fb609a9fadd06150a4ec
 inst_header=5468
 inst_urls='https://archive.org/download/ftp.idsoftware.com/ftp.idsoftware.com.tar/ftp.idsoftware.com%2Fidstuff%2Fquake3%2Flinux%2Flinuxq3ademo-1.11-6.x86.gz.sh
+https://ftp.gwdg.de/pub/misc/ftp.idsoftware.com/idstuff/quake3/linux/linuxq3ademo-1.11-6.x86.gz.sh
 https://web.archive.org/web/20151206215210id_/ftp://ftp.idsoftware.com/idstuff/quake3/linux/linuxq3ademo-1.11-6.x86.gz.sh'
 
 sha256() {

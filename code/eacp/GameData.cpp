@@ -43,12 +43,42 @@ constexpr long long installerSize = 49289300;
 constexpr auto installerSha256 =
     "64dee3f69b6e792d1da4fe0ac98fedc7eb1e37ea1027fb609a9fadd06150a4ec";
 constexpr long installerHeaderSize = 5468;
-const char* const installerUrls[] = {
-    "https://archive.org/download/ftp.idsoftware.com/ftp.idsoftware.com.tar/"
-    "ftp.idsoftware.com%2Fidstuff%2Fquake3%2Flinux%2Flinuxq3ademo-1.11-6.x86.gz.sh",
-    "https://web.archive.org/web/20151206215210id_/"
-    "ftp://ftp.idsoftware.com/idstuff/quake3/linux/linuxq3ademo-1.11-6.x86.gz.sh",
+
+// Where the installer is. A page can fetch only from a server that answers
+// with CORS headers: archive.org's /download/ does; the Wayback Machine and
+// GWDG's id Software mirror do not, so a browser would only ever fail on them
+// (they are skipped there, and said so in the failure list).
+struct InstallerMirror
+{
+    const char* url;
+    bool allowsBrowsers;
 };
+
+const InstallerMirror installerUrls[] = {
+    {"https://archive.org/download/ftp.idsoftware.com/ftp.idsoftware.com.tar/"
+     "ftp.idsoftware.com%2Fidstuff%2Fquake3%2Flinux%2Flinuxq3ademo-1.11-6.x86.gz.sh",
+     true},
+    {"https://ftp.gwdg.de/pub/misc/ftp.idsoftware.com/idstuff/quake3/linux/"
+     "linuxq3ademo-1.11-6.x86.gz.sh",
+     false},
+    {"https://web.archive.org/web/20151206215210id_/"
+     "ftp://ftp.idsoftware.com/idstuff/quake3/linux/linuxq3ademo-1.11-6.x86.gz.sh",
+     false},
+};
+
+// archive.org serves both the pak and the installer through view_archive.php,
+// which unpacks them from their archives as it sends them: at times it sends
+// a few hundred kB a second, at times it stops for a while. A transfer that
+// receives nothing for stallTimeout is given up and started again (the
+// server ignores Range, so from the start), up to pakAttempts times for the
+// pak before the installer is tried.
+constexpr int pakAttempts = 3;
+constexpr long long connectTimeoutMs = 30000;
+constexpr long long stallTimeoutMs = 25000;
+
+// The progress line says the server has gone quiet once it has been for this
+// long, so a bar that stands still is never mistaken for a page that froze.
+constexpr long long quietAfterMs = 4000;
 
 // The licence as the demo shipped it (Extras/Help in the same archive.org
 // copy): shown, never bundled.
@@ -78,8 +108,10 @@ struct State
 
 State state;
 
-// Static, never freed: a worker thread may still hold a pointer to it while
-// the app is on its way out.
+// The demo download's progress block: eacp's asyncDownload fills it in, and
+// its cancel flag stops the transfer (~Setup sets it). Static, never freed: a
+// cancelled transfer may still be winding down, and writing to it, while the
+// app is on its way out.
 HTTP::DownloadProgress downloadProgress;
 
 void log(const std::string& text)
@@ -852,51 +884,69 @@ void Setup::startDownload()
     }
     else
     {
-        downloadPak();
+        downloadPak(1);
     }
 }
 
-void Setup::downloadPak()
+void Setup::startTransferClock()
 {
-    const auto part = state.homeData / demoGame / "pak0.pk3.download";
-
-    showStatus("Downloading the Quake III Arena demo", "id Software's demo pak, from archive.org");
-    expectedBytes = demoPakSize;
-
     downloadProgress.cancel = false;
     downloadProgress.bytesReceived = 0;
     downloadProgress.totalBytes = -1;
+    lastBytesSeen = -1;
+    lastBytesAt = std::chrono::steady_clock::now();
+}
+
+void Setup::downloadPak(int attempt)
+{
+    const auto part = state.homeData / demoGame / "pak0.pk3.download";
+
+    showStatus("Downloading the Quake III Arena demo",
+               attempt == 1 ? std::string("id Software's demo pak, from archive.org")
+                            : "id Software's demo pak, from archive.org (attempt "
+                                  + std::to_string(attempt) + " of "
+                                  + std::to_string(pakAttempts) + ")");
+    expectedBytes = demoPakSize;
+    startTransferClock();
 
     // `+set qeacp_demoUrl <url>`: the same pak from elsewhere (a test's local
     // copy, a mirror); it is held to the same size and SHA-256
     const auto* urlArgument = commandLineValue("qeacp_demoUrl");
     const std::string url = urlArgument && !urlArgument->empty() ? *urlArgument : demoPakUrl;
 
-    log("downloading " + url);
+    log("downloading " + url + " (attempt " + std::to_string(attempt) + ")");
     auto request = HTTP::DownloadRequest(url, part.string());
-    request.connectTimeout = Time::MS {30000};
-    request.idleTimeout = Time::MS {60000};
+    request.connectTimeout = Time::MS {connectTimeoutMs};
+    request.idleTimeout = Time::MS {stallTimeoutMs};
     request.resumeDownload = true;
     request.maxResponseSize = demoPakSize + 1;
     request.progress = &downloadProgress;
 
     HTTP::asyncDownload(request,
-                        [this, alive = alive](const HTTP::Response& response)
+                        [this, attempt, alive = alive](const HTTP::Response& response)
                         {
                             if (*alive)
-                                onPakDownloaded(responseOk(response) ? ""
+                                onPakDownloaded(attempt,
+                                                responseOk(response) ? ""
                                                                      : responseError(response));
                         });
 }
 
-void Setup::onPakDownloaded(const std::string& error)
+void Setup::onPakDownloaded(int attempt, const std::string& error)
 {
     const auto part = state.homeData / demoGame / "pak0.pk3.download";
 
     if (!error.empty())
     {
-        failures.push_back("archive.org pak: " + error);
-        downloadInstaller(0);
+        failures.push_back("archive.org pak, attempt " + std::to_string(attempt) + ": "
+                           + error);
+        log(failures.back());
+
+        if (attempt < pakAttempts)
+            downloadPak(attempt + 1);
+        else
+            downloadInstaller(0);
+
         return;
     }
 
@@ -931,9 +981,23 @@ void Setup::downloadInstaller(size_t mirror)
         for (auto& failure: failures)
             why += "\n  " + failure;
 
-        downloadFailed(why);
+        downloadFailed("archive.org, where the demo comes from, did not send it: it may be "
+                       "down or very slow right now. Try again later, or play your own "
+                       "Quake III Arena files.\n"
+                       + why);
         return;
     }
+
+#ifdef __EMSCRIPTEN__
+    if (!installerUrls[mirror].allowsBrowsers)
+    {
+        failures.push_back("installer mirror " + std::to_string(mirror + 1)
+                           + ": skipped (it sends no CORS headers, so a browser may not "
+                             "fetch from it)");
+        downloadInstaller(mirror + 1);
+        return;
+    }
+#endif
 
     const auto installer = state.homeData / demoGame / "linuxq3ademo.download";
 
@@ -941,18 +1005,15 @@ void Setup::downloadInstaller(size_t mirror)
                "id Software's Linux demo installer (fallback), mirror "
                    + std::to_string(mirror + 1));
     expectedBytes = installerSize;
-
-    downloadProgress.cancel = false;
-    downloadProgress.bytesReceived = 0;
-    downloadProgress.totalBytes = -1;
+    startTransferClock();
 
     if (!failures.empty())
         log(failures.back());
 
-    log(std::string("downloading ") + installerUrls[mirror]);
-    auto request = HTTP::DownloadRequest(installerUrls[mirror], installer.string());
-    request.connectTimeout = Time::MS {30000};
-    request.idleTimeout = Time::MS {60000};
+    log(std::string("downloading ") + installerUrls[mirror].url);
+    auto request = HTTP::DownloadRequest(installerUrls[mirror].url, installer.string());
+    request.connectTimeout = Time::MS {connectTimeoutMs};
+    request.idleTimeout = Time::MS {stallTimeoutMs};
     request.resumeDownload = true;
     request.maxResponseSize = installerSize + 1;
     request.progress = &downloadProgress;
@@ -1034,6 +1095,8 @@ void Setup::tick()
     if (!downloading)
         return;
 
+    // eacp's asyncDownload fills in the request's own progress block on every
+    // backend (bytes already on disk from a resumed transfer included)
     const auto received = (long long) downloadProgress.bytesReceived.load();
     const auto reported = (long long) downloadProgress.totalBytes.load();
     const auto total = reported > 0 ? reported : expectedBytes;
@@ -1044,13 +1107,42 @@ void Setup::tick()
     const auto fraction = std::clamp((float) ((double) received / (double) total), 0.f, 1.f);
     const auto percent = (int) (fraction * 100.f);
 
+    const auto now = std::chrono::steady_clock::now();
+
+    if (received != lastBytesSeen)
+    {
+        lastBytesSeen = received;
+        lastBytesAt = now;
+    }
+
+    const auto quietMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - lastBytesAt).count();
+
     setupView.progress = fraction;
     setupView.progressText = megabytes(received) + " of " + megabytes(total) + " ("
                              + std::to_string(percent) + "%)";
+
+    // The connect limit while nothing has arrived, the stall limit after
+    if (quietMs >= quietAfterMs)
+    {
+        const auto limitMs = received > 0 ? stallTimeoutMs : connectTimeoutMs;
+        const auto left = std::max<long long>(0, (limitMs - quietMs + 999) / 1000);
+        setupView.progressText +=
+            (received > 0 ? std::string(" - the server has sent nothing for ")
+                          : std::string(" - waiting for the server to answer, "))
+            + std::to_string(quietMs / 1000) + " s; giving up on this attempt in "
+            + std::to_string(left) + " s";
+    }
     setupView.repaint();
 
 #ifdef __EMSCRIPTEN__
-    Web::reportGameData("progress", fraction, setupView.heading, setupView.progressText);
+    // what is downloaded from where (and which attempt), then how far along
+    Web::reportGameData("progress",
+                        fraction,
+                        setupView.heading,
+                        setupView.detail.empty()
+                            ? setupView.progressText
+                            : setupView.detail + "\n" + setupView.progressText);
 #endif
 
     window.setTitle("ioquake3 (eacp) - downloading the demo, " + std::to_string(percent) + "%");
