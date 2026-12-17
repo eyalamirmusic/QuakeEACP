@@ -61,6 +61,33 @@
         };
     });
 
+    // Deletes a database: 'deleted', 'blocked' when another tab still holds it
+    // open after a few seconds (the deletion then waits for that tab to
+    // close, which can be never), or the error's text. Never hangs.
+    const deleteDatabase = name => new Promise(resolve => {
+        let settled = false;
+        let timer = 0;
+        const settle = outcome => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(outcome);
+        };
+        try {
+            const req = indexedDB.deleteDatabase(name);
+            req.onsuccess = () => settle('deleted');
+            req.onerror = event => {
+                event.preventDefault();
+                settle(describe(req.error));
+            };
+            req.onblocked = () => {
+                timer = setTimeout(() => settle('blocked'), 4000);
+            };
+        } catch (e) {
+            settle(describe(e));
+        }
+    });
+
     const describe = error => {
         if (!error) return 'unknown error';
         if (error.name === 'QuotaExceededError') return 'the browser has no room for them';
@@ -272,22 +299,61 @@
 
         async forget() {
             if (typeof indexedDB === 'undefined') return;
-            await new Promise(resolve => {
-                const req = indexedDB.deleteDatabase(databaseName);
-                req.onsuccess = req.onerror = req.onblocked = () => resolve();
-            });
+            await deleteDatabase(databaseName);
         },
 
         // Everything this page keeps: the full game, the remembered choice and
-        // eacp's ~/.local/share - the demo, the config (q3config.cfg, through
-        // the link code/eacp/Web.cpp makes) and the rest of the home path.
-        async clearAll() {
-            api.remember(null);
-            await api.forget();
-            await new Promise(resolve => {
-                const req = indexedDB.deleteDatabase(homeDatabase);
-                req.onsuccess = req.onerror = req.onblocked = () => resolve();
-            });
+        // eacp's ~/.local/share - the demo, a partial download, the config
+        // (q3config.cfg, through the link code/eacp/Web.cpp makes) and the
+        // rest of the home path - plus the page's own settings (extraKeys,
+        // index.html's). Only what is named here: the origin (a github.io
+        // user's) may be shared with other sites, whose storage is theirs.
+        //
+        // Run it before the engine is loaded: a running engine holds its
+        // database open and writes everything back as the page goes.
+        //
+        // Returns [{what, outcome}], outcome 'deleted', 'none' (there was
+        // nothing), 'blocked' (another tab holds it open) or an error text.
+        async clearAll(extraKeys = []) {
+            const report = [];
+
+            for (const key of [choiceKey, ...extraKeys]) {
+                let had = false;
+                try {
+                    had = localStorage.getItem(key) !== null;
+                    localStorage.removeItem(key);
+                    report.push({what: 'setting ' + key, outcome: had ? 'deleted' : 'none'});
+                } catch (e) {
+                    report.push({what: 'setting ' + key, outcome: describe(e)});
+                }
+            }
+
+            if (typeof indexedDB === 'undefined') {
+                report.push({what: 'IndexedDB', outcome: 'none'});
+                return report;
+            }
+
+            const labels = [
+                [homeDatabase, 'the downloaded demo, a partial download and the game\'s settings (' +
+                               homeDatabase + ')'],
+                [databaseName, 'your own Quake III Arena files (' + databaseName + ')'],
+            ];
+
+            let existing = null;
+            try {
+                if (typeof indexedDB.databases === 'function')
+                    existing = new Set((await indexedDB.databases()).map(db => db.name));
+            } catch (e) {}
+
+            for (const [name, label] of labels) {
+                if (existing && !existing.has(name)) {
+                    report.push({what: label, outcome: 'none'});
+                    continue;
+                }
+                report.push({what: label, outcome: await deleteDatabase(name)});
+            }
+
+            return report;
         },
     };
 

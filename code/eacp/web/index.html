@@ -36,8 +36,13 @@
     is kept in this browser over the guess. The page does not scroll or zoom
     while the game runs on a touch screen.
 
-  Query parameters: choose=1 shows the choice again; clear=1 deletes every
-  thing this page keeps in the browser; arg=<word> (repeated) adds engine
+  The Clear downloaded data button (in the panel at every stage, a stuck
+  download included; Clear data in the toolbar while playing) asks in the page,
+  then reloads with ?cleardata, which deletes what the page keeps and says what
+  it deleted.
+
+  Query parameters: choose=1 shows the choice again; cleardata (or clear=1)
+  deletes everything this page keeps in the browser; arg=<word> (repeated) adds engine
   arguments, e.g. ?arg=%2Bset&arg=com_showFPS&arg=1; demoUrl=<url> fetches the
   demo pak from elsewhere (held to the same size and SHA-256).
 -->
@@ -75,6 +80,22 @@
            padding: 10px 16px; border-radius: 6px; background: rgba(140, 40, 20, 0.92); color: #fff;
            max-width: 80%; }
   #toast.info { background: rgba(40, 40, 40, 0.92); }
+  #toast { white-space: pre-line; }
+
+  /* clearing what the page keeps: reachable from the panel at any stage and
+     from the toolbar in the game, confirmed here rather than in a dialog */
+  #dataTools { margin-top: 14px; }
+  button.link { padding: 0; border: 0; background: none; color: #e8955a; text-decoration: underline;
+                font-size: inherit; cursor: pointer; }
+  button.link:hover { background: none; color: #f0a874; }
+  #clearBox { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center;
+              justify-content: center; background: rgba(0, 0, 0, 0.6); }
+  #clearBox .panel { max-width: 520px; }
+  #clearBox h2 { margin: 0 0 8px; font-size: 19px; color: #fff; }
+  #clearBox ul { margin: 8px 0 0; padding-left: 20px; color: #aaa; }
+  #clearButtons { margin-top: 18px; display: flex; gap: 10px; flex-wrap: wrap; }
+  button.danger { background: #8c2814; border-color: #a8341c; color: #fff; }
+  button.danger:hover { background: #a8341c; }
   #toolbar button[aria-pressed="true"] { border-color: #c8641e; }
 
   /* while the game runs on a touch screen: no scrolling, zooming or selecting */
@@ -135,6 +156,7 @@
   <button id="fullscreen" title="Full screen">Full screen</button>
   <button id="touchToggle" class="hidden" title="On-screen touch controls" aria-pressed="false">Touch controls</button>
   <button id="switch" title="Play the demo or your own Quake III Arena">Game data</button>
+  <button id="toolbarClear" title="Delete what this page keeps in this browser">Clear data</button>
 </div>
 
 <div id="overlay">
@@ -164,11 +186,15 @@
       </div>
       <input id="files" type="file" accept=".pk3" multiple hidden>
       <input id="folder" type="file" webkitdirectory multiple hidden>
-      <div class="small"><a href="?clear=1" id="clear">Delete everything this page keeps in this
-        browser</a> (the demo, your game files, your settings).</div>
     </div>
 
     <div id="play" class="hidden">Click to play</div>
+
+    <!-- shown at every stage, a stuck download included -->
+    <div id="dataTools" class="small">
+      <button id="clearOpen" class="link">Clear downloaded data</button>
+      (the demo, a partial download, your game files and your settings kept in this browser)
+    </div>
 
     <div id="credits" class="small">
       Based on <a href="https://github.com/ioquake/ioq3" target="_blank" rel="noopener">ioquake3</a>,
@@ -183,6 +209,24 @@
 </div>
 
 <div id="toast" class="hidden"></div>
+
+<div id="clearBox" class="hidden" role="dialog" aria-modal="true" aria-labelledby="clearTitle">
+  <div class="panel">
+    <h2 id="clearTitle">Clear what ioquake3 keeps in this browser?</h2>
+    <div>The page reloads, deletes these and then offers the choice of what to play again:</div>
+    <ul>
+      <li>the downloaded Quake III Arena demo, and any partial download of it</li>
+      <li>your own Quake III Arena files, if you added them</li>
+      <li>the game's settings (q3config.cfg) and the page's own choices</li>
+    </ul>
+    <div class="small" style="margin-top: 8px">Nothing else on this site is touched. The demo is
+      downloaded again the next time you play it.</div>
+    <div id="clearButtons">
+      <button id="clearYes" class="danger">Delete and reload</button>
+      <button id="clearNo">Cancel</button>
+    </div>
+  </div>
+</div>
 
 <script src="GameData.js"></script>
 <script>
@@ -239,26 +283,79 @@
     // device decides; see the touch controls below)
     const touchKey = 'ioquake3.touchControls';
 
-    // ---- ?clear=1: everything this page keeps, then a fresh start ----------
-    if (params.has('clear')) {
-        show('Deleting what this page keeps in the browser');
-        try { localStorage.removeItem(touchKey); } catch (e) {}
-        data.clearAll().finally(() => {
+    // ---- clearing what this page keeps ---------------------------------------
+    // ?cleardata (or ?clear=1): deletes it all, then reloads into the choice
+    // and says what was deleted. It runs on a fresh load, before the engine:
+    // a running engine holds the demo's database open and writes it back as
+    // the page goes. The Clear downloaded data button (in the panel at every
+    // stage, a stuck download included, and Clear data in the game's toolbar)
+    // asks in the page first, then loads that.
+    const clearReportKey = 'ioquake3.clearReport';
+
+    if (params.has('clear') || params.has('cleardata')) {
+        show('Deleting what this page keeps in the browser', 'The demo, your game files and your settings.');
+        $('dataTools').classList.add('hidden');
+        const done = report => {
+            try { sessionStorage.setItem(clearReportKey, JSON.stringify(report)); } catch (e) {}
             const url = new URL(location.href);
             url.searchParams.delete('clear');
+            url.searchParams.delete('cleardata');
             url.searchParams.set('choose', '1');
             location.replace(url.href);
-        });
+        };
+        data.clearAll([touchKey]).then(done, error => done([{what: 'everything', outcome: data.describe(error)}]));
         return;
     }
 
-    $('clear').addEventListener('click', event => {
-        event.preventDefault();
-        if (!confirm('Delete everything ioquake3 keeps in this browser?\n\nThe downloaded demo, ' +
-                     'your own Quake III Arena files (if you added them) and your settings are deleted.'))
-            return;
-        location.href = '?clear=1';
+    // What the clearing before this load did
+    (() => {
+        let report = null;
+        try {
+            report = JSON.parse(sessionStorage.getItem(clearReportKey) || 'null');
+            sessionStorage.removeItem(clearReportKey);
+        } catch (e) {}
+        if (!Array.isArray(report)) return;
+        const deleted = report.filter(r => r.outcome === 'deleted');
+        const failed = report.filter(r => r.outcome !== 'deleted' && r.outcome !== 'none');
+        const lines = [];
+        lines.push(deleted.length ? 'Deleted from this browser:' : 'There was nothing to delete.');
+        for (const r of deleted) lines.push('  - ' + r.what);
+        for (const r of failed)
+            lines.push('Not deleted: ' + r.what + ' (' + (r.outcome === 'blocked'
+                ? 'another ioquake3 tab has it open: close it and clear again' : r.outcome) + ')');
+        console.log('ioquake3: cleared: ' + JSON.stringify(report));
+        flash(lines.join('\n'), 15000, failed.length === 0);
+    })();
+
+    const clearBox = $('clearBox');
+    const openClear = event => {
+        if (event) event.stopPropagation();
+        if (document.pointerLockElement) document.exitPointerLock();
+        clearBox.classList.remove('hidden');
+        $('clearNo').focus();
+    };
+    const closeClear = () => clearBox.classList.add('hidden');
+    $('clearOpen').addEventListener('click', openClear);
+    $('toolbarClear').addEventListener('click', openClear);
+    $('clearNo').addEventListener('click', closeClear);
+    $('clearYes').addEventListener('click', () => {
+        $('clearYes').disabled = $('clearNo').disabled = true;
+        $('clearYes').textContent = 'Reloading...';
+        const url = new URL(location.href);
+        url.searchParams.delete('choose');
+        url.searchParams.set('cleardata', '1');
+        location.replace(url.href);
     });
+    clearBox.addEventListener('click', event => {
+        event.stopPropagation();
+        if (event.target === clearBox) closeClear();
+    });
+    clearBox.addEventListener('keydown', event => {
+        event.stopPropagation();
+        if (event.key === 'Escape') closeClear();
+    });
+    // a click on it does not also start the game
+    $('dataTools').addEventListener('click', event => event.stopPropagation());
 
     // ---- WebGPU first: without it there is nothing to draw with -------------
     if (!navigator.gpu) {
@@ -641,7 +738,10 @@
 
     // What the engine's game data setup is doing (code/eacp/Web.cpp), and the
     // full game's paks being read in (Storage.js).
+    let lastStatus = {at: performance.now(), key: ''};
     const gameDataStatus = (kind, fraction, heading, text) => {
+        const key = kind + '|' + heading + '|' + text;
+        if (key !== lastStatus.key) lastStatus = {at: performance.now(), key};
         if (stopped) return;
         if (kind === 'error') {
             stop(heading, text + '\n\nReload the page to try again, or choose other game data ' +
@@ -718,6 +818,21 @@
                 ? (...args) => { value(...args); return own(...args); }
                 : value;
         }
+
+        // A watchdog over the setup: the engine reports its download every
+        // moment it runs (bytes, or how long the server has been quiet), and
+        // gives a transfer up by itself. Nothing new from it for this long
+        // means the engine itself is stuck: say so, and point at the ways out.
+        lastStatus = {at: performance.now(), key: ''};
+        const watchdog = setInterval(() => {
+            if (engineReady || stopped) return clearInterval(watchdog);
+            const quiet = Math.round((performance.now() - lastStatus.at) / 1000);
+            if (quiet < 90) return;
+            detail.textContent = detail.textContent.replace(/\n\nNothing has changed for [^]*$/, '') +
+                '\n\nNothing has changed for ' + quiet + ' s. Reload the page to try again; if it ' +
+                'stops here again, Clear downloaded data (below) and reload, or open the browser ' +
+                'console for the details.';
+        }, 5000);
 
         const script = document.createElement('script');
         script.src = 'ioquake3-eacp.js';
