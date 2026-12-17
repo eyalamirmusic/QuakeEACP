@@ -16,7 +16,10 @@ endif()
 
 include(CPM)
 
-# Pinned: develop at 639255d5 (#502). Past 43de65c4 (#471), the eacp 5c and 5d
+# Pinned: develop at 04e703ba (#519), past bde6b0cc (#521): asyncDownload and
+# asyncRequest fill in and honour the caller's DownloadProgress, so the demo
+# download's progress bar and its cancel go through GameData's own block.
+# Before it, 639255d5 (#502). Past 43de65c4 (#471), the eacp 5c and 5d
 # were built and accepted against (5d needs eacp::GPU::halfToFloat, 5c
 # OcclusionQueries and storage buffers), it has TextureDescriptor::clearColor/
 # clearDepth/clearStencil as D3D12's optimised clear value (#501: no #820 on a
@@ -26,9 +29,10 @@ include(CPM)
 # A pin change here moves existing build dirs on their next configure; an
 # -DEACP_GIT_TAG=<other> is kept until -UEACP_GIT_TAG (utils/pinned_git_tag).
 include(utils/pinned_git_tag)
-pinned_git_tag(EACP_GIT_TAG "639255d5ca5491c8e59e8182a6aa0e4bb0cac7a1"
+pinned_git_tag(EACP_GIT_TAG "04e703ba57b402b40037dedf6d55b5234346041f"
     "The eacp branch, tag or commit to build against"
-    EARLIER develop 43de65c456081b2bb758958736de41b3b4209ac7)
+    EARLIER develop 43de65c456081b2bb758958736de41b3b4209ac7
+        639255d5ca5491c8e59e8182a6aa0e4bb0cac7a1)
 
 CPMAddPackage(
     NAME eacp
