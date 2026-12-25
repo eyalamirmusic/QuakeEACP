@@ -6,6 +6,8 @@
 #include <eacp/Core/App/Alert.h>
 #include <eacp/Core/App/App.h>
 #include <eacp/Core/App/AppEnvironment.h>
+#include <eacp/Core/App/AppShell.h>
+#include <eacp/Core/App/FilePicker.h>
 #include <eacp/Core/Utils/Sha256.h>
 #include <eacp/Network/HTTP/HttpAsync.h>
 

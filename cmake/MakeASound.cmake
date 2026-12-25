@@ -23,7 +23,8 @@ endif()
 
 include(CPM)
 
-# Pinned: develop at 609d466c (#170), which adds the Web's AudioWorklet
+# Pinned: develop at a99bc606 (#192), which builds against the eacp pinned in
+# cmake/Eacp.cmake. Before it, 609d466c (#170), which adds the Web's AudioWorklet
 # backend: an eacp THREADS executable (the Web build under QEACP_WEB_THREADS)
 # plays through an AudioWorklet, off the page's thread, with miniaudio's
 # ScriptProcessor as its fallback. Before it, 34a0241d, the MakeASound every
@@ -32,7 +33,7 @@ include(CPM)
 # -DMAKEASOUND_GIT_TAG=<other> is kept until -UMAKEASOUND_GIT_TAG
 # (utils/pinned_git_tag).
 include(utils/pinned_git_tag)
-pinned_git_tag(MAKEASOUND_GIT_TAG "609d466c54f588ab385174f320b9b1ac2a974221"
+pinned_git_tag(MAKEASOUND_GIT_TAG "a99bc6062b4a37b092c086042b1785cbca0d2da0"
     "The MakeASound branch, tag or commit to build against"
     EARLIER develop 34a0241dccaa6507002433c1beba5389428d6158)
 
