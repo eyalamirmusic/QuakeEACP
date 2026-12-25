@@ -4,7 +4,7 @@ function(disable_warnings)
     set(SOURCES ${ARGN})
 
     foreach(FILE IN LISTS SOURCES)
-        if(MSVC)
+        if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
             # Annoyingly if you disable all warnings (/w) in combination with enabling
             # some warnings, which we and/or CMake inevitably do, this causes a
             # meta-warning D9025, so instead we have to individually disable them:

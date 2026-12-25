@@ -1,6 +1,7 @@
-# MSVC compiler specific settings
+# MSVC compiler specific settings, for cl and clang-cl: the MSVC variable is
+# set for both, while clang-cl's compiler ID is "Clang"
 
-if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+if(NOT MSVC)
     return()
 endif()
 

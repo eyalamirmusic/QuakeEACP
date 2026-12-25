@@ -1,5 +1,10 @@
 # GNU style (GCC/Clang) compiler specific settings
 
+# clang-cl takes MSVC style options and needs the MASM sources: msvc.cmake
+if(MSVC)
+    return()
+endif()
+
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" AND NOT CMAKE_C_COMPILER_ID MATCHES "^(Apple)?Clang$")
     return()
 endif()
